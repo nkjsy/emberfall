@@ -3,6 +3,7 @@
 
 export function createAudio() {
   let ctx = null;
+  let muted = false;
 
   function ensure() {
     try {
@@ -19,6 +20,7 @@ export function createAudio() {
   }
 
   function tone(freq, dur, type, vol, slideTo) {
+    if (muted) return;
     const ac = ensure();
     if (!ac) return;
     try {
@@ -40,6 +42,9 @@ export function createAudio() {
 
   return {
     unlock() { ensure(); },
+    /** Mute or unmute every effect; the music module has its own switch. */
+    setMuted(m) { muted = !!m; },
+    isMuted() { return muted; },
     chop() { tone(180, 0.08, 'square', 0.08, 90); },
     pickup() { tone(620, 0.09, 'sine', 0.1, 920); },
     craft() { tone(320, 0.12, 'triangle', 0.12, 520); tone(520, 0.14, 'triangle', 0.1, 780); },

@@ -49,6 +49,51 @@ export const WOLF = {
   meatDrop: 2,
 };
 
+/** Wild boars graze by day. They flee from the player, but a boar that is
+ * attacked or cornered charges and bumps the player; boars bed down and
+ * vanish at night, so night stays wolves-only. */
+export const BOAR = {
+  radius: 20,
+  /** Flee speed: slower than the player, so a boar can be caught. */
+  speed: 130,
+  chargeSpeed: 200,
+  grazeSpeed: 26,
+  hp: 40,
+  /** Damage of one charge bump. */
+  damage: 6,
+  attackCooldown: 1.4,
+  meatDrop: 3,
+  /** Closer than this, a boar flees; closer still, it turns and charges. */
+  fleeRange: 190,
+  chargeRange: 70,
+  /** At most this many boars by day. */
+  maxDay: 2,
+};
+
+/** Campfire fuel: a fire starts with fuelStart, burns drainPerSec, and a
+ * press of F near it spends 1 wood for feedFuel (or relights an empty fire
+ * at relightFuel). The wolf ward holds while the fire is lit; the light
+ * radius shrinks as the fuel runs down. */
+export const CAMPFIRE = {
+  fuelStart: 60,
+  fuelMax: 100,
+  drainPerSec: 1,
+  feedFuel: 30,
+  relightFuel: 30,
+  /** Below this fuel, the game warns once to feed the fire. */
+  warnAt: 15,
+  /** Standing this close, F feeds or relights the fire. */
+  feedRange: 110,
+  /** Light radius at full fuel is CAMPFIRE_LIGHT; at fuel 0 there is none. */
+  lightMin: 90,
+};
+
+/** Light radius of a campfire with the given fuel (0 when it is out). */
+export function campfireLightRadius(fuel) {
+  if (fuel <= 0) return 0;
+  return CAMPFIRE.lightMin + (CAMPFIRE_LIGHT - CAMPFIRE.lightMin) * (fuel / CAMPFIRE.fuelMax);
+}
+
 export const CRAFT = {
   campfire: { wood: 5, stone: 3, key: '1', name: 'Campfire' },
   torch: { wood: 2, fiber: 1, key: '2', name: 'Torch' },
@@ -61,7 +106,7 @@ export const EAT_BERRY = 18;
 export const EAT_MEAT = 15;
 export const EAT_MEAT_COOKED = 35;
 
-export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15 };
+export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15 };
 
 export const PALETTE = {
   backdrop: '#0b0e14',
@@ -85,6 +130,9 @@ export const PALETTE = {
   wolf: '#5a5f6b',
   wolfDark: '#43474f',
   wolfEye: '#ff5340',
+  boar: '#7a5230',
+  boarDark: '#5d3d24',
+  boarSnout: '#9a7a52',
   fire: '#ff9a2a',
   fireCore: '#ffd94c',
   wall: '#8a6a42',

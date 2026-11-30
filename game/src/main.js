@@ -9,9 +9,10 @@
 // window.__shotReady for a screenshot.
 import { BEST_KEY, CRAFT, PLAYER, STEP, VIEW, WORLD } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_WOLF } from './world.js';
-import { ACTION_CONFIRM, ACTION_EAT, ACTION_PAUSE, createInput } from './input.js';
+import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_WOLF } from './world.js';
+import { ACTION_CONFIRM, ACTION_EAT, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
 import { createAudio } from './audio.js';
+import { createMusic } from './music.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -28,6 +29,7 @@ const status = document.getElementById('status');
 const world = createWorld(seed, createRandom(seed));
 const renderer = createRenderer(canvas);
 const audio = createAudio();
+const music = createMusic();
 
 const camera = { x: 0, y: 0 };
 
@@ -85,13 +87,23 @@ function runShot(name) {
 function runGame() {
   const input = createInput(canvas);
   const audioApi = audio;
+  const musicApi = music;
   let screen = SCREEN_TITLE;
   let best = readBest();
   let accumulator = 0;
   let last = performance.now();
+  let muted = false;
 
   function announce(message) {
     status.textContent = message;
+  }
+
+  /** M mutes music and effects together. */
+  function toggleMute() {
+    muted = !muted;
+    audioApi.setMuted(muted);
+    musicApi.setMuted(muted);
+    announce(muted ? 'Sound off — press M to turn it back on.' : 'Sound on.');
   }
 
   function startGame() {
@@ -100,11 +112,15 @@ function runGame() {
     accumulator = 0;
     screen = SCREEN_PLAY;
     audioApi.unlock();
+    // A user gesture started the game, so the music may start too.
+    musicApi.setPaused(false);
+    musicApi.start();
     announce(`Day 1. Gather wood and stone — build a campfire before night.`);
   }
 
   function endGame() {
     screen = SCREEN_OVER;
+    musicApi.setPaused(true);
     if (world.state.day > best) {
       best = world.state.day;
       saveBest(best);
@@ -160,12 +176,13 @@ function runGame() {
     }
     return {
       mx: mv.mx, my: mv.my, gather, attack, attackX, attackY,
-      craft: input.takeCraft(), eat: false,
+      craft: input.takeCraft(), feed: input.takeFeed(), eat: false,
     };
   }
 
   function stepGame() {
     const actions = input.takeActions();
+    if (actions & ACTION_MUTE) toggleMute();
     if (actions & ACTION_CONFIRM) {
       audioApi.unlock();
       audioApi.click();
@@ -180,6 +197,7 @@ function runGame() {
     }
     if (actions & ACTION_PAUSE) {
       screen = SCREEN_PAUSED;
+      musicApi.setPaused(true);
       announce('Paused.');
       return;
     }
@@ -193,8 +211,18 @@ function runGame() {
       audioApi.hurt();
       announce(`A wolf bit you! Health ${Math.ceil(world.state.player.hp)}.`);
     }
+    if (events & EVENT_BOAR_HIT) {
+      audioApi.hurt();
+      announce(`A boar charged you! Health ${Math.ceil(world.state.player.hp)}.`);
+    }
     if (events & EVENT_WOLF) audioApi.pickup();
     if (events & EVENT_OVER) endGame();
+    // Music follows the game, never the other way round: plain values in.
+    const p = world.state.player;
+    musicApi.update({
+      phase: world.phase(),
+      wolfNear: !!world.nearestWolf(p.x, p.y, 280),
+    });
   }
 
   function frame(now) {
@@ -222,8 +250,12 @@ function runGame() {
       // would never hear a press.
       const actions = input.takeActions();
       input.takeClick();
+      if (actions & ACTION_MUTE) toggleMute();
       if (screen === SCREEN_PAUSED) {
-        if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) screen = SCREEN_PLAY;
+        if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) {
+          screen = SCREEN_PLAY;
+          musicApi.setPaused(false);
+        }
       } else if (screen === SCREEN_OVER) {
         if (actions & ACTION_CONFIRM) startGame();
       }
@@ -236,6 +268,7 @@ function runGame() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
+      musicApi.setPaused(true);
       announce('Paused.');
     }
   });

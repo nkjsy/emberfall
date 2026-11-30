@@ -4,8 +4,9 @@
 
 A complete, original survival game that plays offline in a desktop browser
 from its own files. You are a lone survivor in a wild valley: gather wood,
-stone, berries and fiber by day, build a campfire before dark, and drive off
-the wolves that hunt at night. How many days can you survive?
+stone, berries and fiber by day, hunt wild boars, build a campfire before
+dark, and drive off the wolves that hunt at night. How many days can you
+survive?
 
 ## How to play
 
@@ -13,9 +14,20 @@ the wolves that hunt at night. How many days can you survive?
 - **Gather** — hold E (or hold the mouse) near a tree, rock, berry bush or
   grass tuft. Trees give wood, rocks give stone, bushes give berries,
   grass gives fiber.
-- **Fight** — click toward a wolf (or press Space) to strike. A spear hits
-  harder and further. Wolves drop meat — walk over the glowing drop to
-  pick it up.
+- **Fight** — click toward a wolf or boar (or press Space) to strike. A
+  spear hits harder and further. Wolves drop 2 meat, boars drop 3 — walk
+  over the glowing drop to pick it up.
+- **Boar** — wild boars graze by day. They flee when you get close, and
+  you are faster, so you can catch one — but a boar that is struck or
+  cornered charges and bumps you for 6 damage. Boars bed down at night,
+  when the wolves come out.
+- **Fire** — a campfire starts with 60 fuel and burns 1 a second. Stand
+  near it and press F to spend 1 wood for +30 fuel; its light shrinks as
+  it dies, and at 0 it goes out (press F with wood to relight it). Only a
+  lit fire keeps wolves away.
+- **Music** — a quiet procedural soundtrack starts when you start the
+  game: soft chords by day, sparser low notes at night, a short motif
+  when a wolf closes in. M mutes the music and the sound effects together.
 - **Eat** — Q eats a berry, then meat. Meat eaten beside a campfire counts
   as cooked and restores much more hunger.
 - **Craft** — 1 campfire (5 wood, 3 stone), 2 torch (2 wood, 1 fiber),

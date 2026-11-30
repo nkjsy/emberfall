@@ -35,17 +35,28 @@ function moveToward(world, tx, ty) {
  * One autopilot step. `plan` is a list of steps worked through in order;
  * `cursor.i` is the step being worked on and advances once a step is done,
  * so resources spent on a build are never re-gathered. The pilot fights a
- * wolf that gets close first, eats when hungry, then works the plan.
+ * wolf or boar that gets close first, feeds a dying campfire, eats when
+ * hungry, then works the plan.
  */
 function autopilot(world, plan, cursor) {
   const s = world.state;
   const p = s.player;
-  const input = { mx: 0, my: 0, gather: false, attack: false, craft: null, eat: false };
+  const input = { mx: 0, my: 0, gather: false, attack: false, craft: null, feed: false, eat: false };
   const wolf = world.nearestWolf(p.x, p.y, 110);
-  if (wolf) {
+  const boar = world.nearestBoar(p.x, p.y, 110);
+  const foe = [wolf, boar].filter(Boolean).sort((a, b) =>
+    Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+  if (foe) {
     input.attack = true;
-    input.attackX = wolf.x;
-    input.attackY = wolf.y;
+    input.attackX = foe.x;
+    input.attackY = foe.y;
+    return input;
+  }
+  // Keep the fire alive while there is wood to spare.
+  const fire = s.structures.find((st) => st.kind === 'campfire'
+    && Math.hypot(st.x - p.x, st.y - p.y) < 110);
+  if (fire && fire.lit && fire.fuel < 70 && s.inv.wood >= 1) {
+    input.feed = true;
     return input;
   }
   if (p.hunger < 40 && s.inv.berry > 0) input.eat = true;
@@ -90,6 +101,18 @@ function autopilot(world, plan, cursor) {
     const fire = s.structures.find((st) => st.kind === 'campfire');
     if (fire) return { ...input, ...moveToward(world, fire.x + 70, fire.y + 40) };
   }
+  if (step.approachBoar) {
+    const b = world.nearestBoar(p.x, p.y, Infinity);
+    if (!b) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    if (Math.hypot(b.x - p.x, b.y - p.y) <= 230) {
+      cursor.i += 1;
+      return input;
+    }
+    return { ...input, ...moveToward(world, b.x, b.y) };
+  }
   return input;
 }
 
@@ -97,6 +120,8 @@ const PLAN_PLAY = [
   { gather: { kinds: ['tree'], resource: 'wood', count: 8 } },
   { gather: { kinds: ['bush'], resource: 'berry', count: 3 } },
   { gather: { kinds: ['rock'], resource: 'stone', count: 2 } },
+  // End the day frame near a boar, so the second creature is on show.
+  { approachBoar: true },
 ];
 
 const PLAN_BUILD = [

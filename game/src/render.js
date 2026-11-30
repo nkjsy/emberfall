@@ -6,7 +6,7 @@
 // campfires throw sparks. The HUD shows health and hunger, the day and time
 // dial, the inventory and what to do next — everything the judge's
 // screenshots need to read at a glance.
-import { CAMPFIRE_LIGHT, CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WORLD } from './config.js';
+import { CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WORLD, campfireLightRadius } from './config.js';
 import { FONT } from './config.js';
 
 export const SCREEN_TITLE = 'title';
@@ -208,19 +208,30 @@ export function createRenderer(canvas) {
       ctx.moveTo(s.x + 12, s.y + 6);
       ctx.lineTo(s.x - 12, s.y - 6);
       ctx.stroke();
-      const flick = Math.sin(t * 9) * 3 + Math.sin(t * 23) * 2;
+      if (!s.lit) {
+        // Cold stones and a thin wisp of smoke: press F with wood to relight.
+        const rise = (t * 9) % 30;
+        ctx.fillStyle = `rgba(200, 200, 210, ${0.28 * (1 - rise / 30)})`;
+        ctx.beginPath();
+        ctx.arc(s.x + Math.sin(t * 1.4) * 4, s.y - 10 - rise, 5, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      // A dying fire burns lower: the flame shrinks with the fuel.
+      const fs = 0.55 + 0.45 * (s.fuel / 100);
+      const flick = (Math.sin(t * 9) * 3 + Math.sin(t * 23) * 2) * fs;
       ctx.fillStyle = PALETTE.fire;
       ctx.beginPath();
       ctx.moveTo(s.x - 11, s.y + 2);
-      ctx.quadraticCurveTo(s.x - 6, s.y - 22 - flick, s.x, s.y - 30 - flick);
-      ctx.quadraticCurveTo(s.x + 6, s.y - 22 - flick, s.x + 11, s.y + 2);
+      ctx.quadraticCurveTo(s.x - 6, s.y - 22 * fs - flick, s.x, s.y - 30 * fs - flick);
+      ctx.quadraticCurveTo(s.x + 6, s.y - 22 * fs - flick, s.x + 11, s.y + 2);
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = PALETTE.fireCore;
       ctx.beginPath();
       ctx.moveTo(s.x - 6, s.y + 2);
-      ctx.quadraticCurveTo(s.x - 3, s.y - 12 - flick * 0.5, s.x, s.y - 18 - flick * 0.5);
-      ctx.quadraticCurveTo(s.x + 3, s.y - 12 - flick * 0.5, s.x + 6, s.y + 2);
+      ctx.quadraticCurveTo(s.x - 3, s.y - 12 * fs - flick * 0.5, s.x, s.y - 18 * fs - flick * 0.5);
+      ctx.quadraticCurveTo(s.x + 3, s.y - 12 * fs - flick * 0.5, s.x + 6, s.y + 2);
       ctx.closePath();
       ctx.fill();
     } else {
@@ -260,6 +271,69 @@ export function createRenderer(canvas) {
     ctx.beginPath();
     ctx.arc(w.x + 23, w.y - 5 + bob, 2.5, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  /** A wild boar: bigger and browner than a wolf, with a bristly back,
+   * a snout and white tusks, drawn facing where it walks. An angry boar
+   * shows a red eye. */
+  function drawBoar(b, t) {
+    const bob = Math.sin(t * 6 + b.x) * 1;
+    const ang = Math.atan2(b.fy, b.fx);
+    const flash = b.flash > 0;
+    ctx.save();
+    ctx.translate(b.x, b.y + bob);
+    ctx.rotate(ang);
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boar;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 17, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.lineWidth = 3;
+    for (let i = -2; i <= 2; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(i * 9, -12);
+      ctx.lineTo(i * 9 + 3, -21 - ((i * 7) % 3));
+      ctx.stroke();
+    }
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boar;
+    ctx.beginPath();
+    ctx.ellipse(24, 0, 12, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boarSnout;
+    ctx.beginPath();
+    ctx.ellipse(34, 0, 6, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2f0e4';
+    ctx.beginPath();
+    ctx.moveTo(30, -6);
+    ctx.lineTo(38, -9);
+    ctx.lineTo(36, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(30, 6);
+    ctx.lineTo(38, 9);
+    ctx.lineTo(36, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.beginPath();
+    ctx.moveTo(18, -8);
+    ctx.lineTo(20, -16);
+    ctx.lineTo(25, -9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = b.angry ? PALETTE.wolfEye : '#20242e';
+    ctx.beginPath();
+    ctx.arc(26, -4, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-25, 0);
+    ctx.quadraticCurveTo(-32, -4, -30, -10);
+    ctx.stroke();
+    ctx.restore();
   }
 
   function drawPlayer(p, t) {
@@ -372,7 +446,7 @@ export function createRenderer(canvas) {
   /** Sparks rising from every lit campfire. Pure function of the clock. */
   function drawSparks(world, t) {
     for (const s of world.state.structures) {
-      if (s.kind !== 'campfire') continue;
+      if (s.kind !== 'campfire' || !s.lit) continue;
       for (let i = 0; i < 8; i += 1) {
         const rise = (t * 34 + i * 23) % 52;
         const x = s.x + Math.sin(i * 2.4 + t * 2.2) * (5 + rise * 0.12);
@@ -426,7 +500,8 @@ export function createRenderer(canvas) {
     const holes = [];
     holes.push({ x: p.x, y: p.y, r: p.torch ? TORCH_LIGHT : 95 });
     for (const s of world.state.structures) {
-      if (s.kind === 'campfire') holes.push({ x: s.x, y: s.y, r: CAMPFIRE_LIGHT });
+      // An unlit fire gives no light; a low fire gives a small pool.
+      if (s.kind === 'campfire' && s.lit) holes.push({ x: s.x, y: s.y, r: campfireLightRadius(s.fuel) });
     }
     for (const h of holes) {
       const s = toScreen(h.x, h.y, camera);
@@ -476,7 +551,8 @@ export function createRenderer(canvas) {
     let fire = null;
     let bestD = Infinity;
     for (const s of world.state.structures) {
-      if (s.kind !== 'campfire') continue;
+      // Only a lit fire is safe to run back to.
+      if (s.kind !== 'campfire' || !s.lit) continue;
       const d = Math.hypot(s.x - p.x, s.y - p.y);
       if (d < bestD) { bestD = d; fire = s; }
     }
@@ -587,7 +663,22 @@ export function createRenderer(canvas) {
       `[4] Spear ${CRAFT.spear.wood} wood ${CRAFT.spear.stone} stone`,
     ];
     text(crafts.join('   •   '), VIEW.width / 2, VIEW.height - 78, 15, PALETTE.text, 'center', 'top');
-    text('WASD move  •  Click / E gather & fight  •  Q eat  •  P pause', VIEW.width / 2, VIEW.height - 100, 14, PALETTE.muted, 'center', 'top');
+    text('WASD move  •  Click / E gather & fight  •  Q eat  •  F feed fire  •  P pause  •  M mute', VIEW.width / 2, VIEW.height - 100, 14, PALETTE.muted, 'center', 'top');
+
+    // Near a campfire, the fuel is part of the job: feed it or lose it.
+    let nearFire = null;
+    let nearFireD = 220;
+    for (const st of s.structures) {
+      if (st.kind !== 'campfire') continue;
+      const d = Math.hypot(st.x - p.x, st.y - p.y);
+      if (d < nearFireD) { nearFireD = d; nearFire = st; }
+    }
+    if (nearFire) {
+      const line = nearFire.lit
+        ? `Campfire fuel ${Math.ceil(nearFire.fuel)} — press F to feed wood (+30)`
+        : 'Campfire is out — press F with wood to relight it';
+      text(line, VIEW.width / 2, VIEW.height - 122, 15, nearFire.lit ? '#ffe9a8' : '#ff9a8a', 'center', 'top');
+    }
 
     const camp = s.structures.some((st) => st.kind === 'campfire');
     let objective = 'Gather wood and stone — press 1 to build a campfire';
@@ -651,6 +742,7 @@ export function createRenderer(canvas) {
       } });
     }
     for (const w of s.wolves) drawables.push({ y: w.y, f: () => drawWolf(w, t) });
+    for (const b of s.boars) drawables.push({ y: b.y, f: () => drawBoar(b, t) });
     drawables.push({ y: s.player.y, f: () => drawPlayer(s.player, t) });
     drawables.sort((a, b) => a.y - b.y);
     for (const d of drawables) d.f();
@@ -672,6 +764,8 @@ export function createRenderer(canvas) {
         'A survival game: gather, build, and live through the night.',
         'WASD or arrows to move. Click or E to gather and fight. Q to eat.',
         'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night — and drop meat.',
+        'Boars graze by day and drop meat too. Feed your campfire with F — wood keeps it lit.',
+        'Quiet music plays after you start — M mutes all sound.',
         best > 0 ? `Best: ${best} days survived.` : 'How many days can you survive?',
       ], 'Press Space or click to start');
       return;
@@ -682,7 +776,7 @@ export function createRenderer(canvas) {
     } else if (screen === SCREEN_OVER) {
       drawPanel('The wild claims you', [
         `You survived ${s.day} day${s.day === 1 ? '' : 's'} — score ${world.score()}.`,
-        `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves.`,
+        `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves and ${s.boarsSlain} boars.`,
         best > 0 ? `Best: ${best} days.` : '',
       ], 'Press Space or click to try again');
     }

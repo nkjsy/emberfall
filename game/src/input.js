@@ -7,6 +7,8 @@
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
 export const ACTION_EAT = 4;
+/** M toggles all sound (music and effects) on and off. */
+export const ACTION_MUTE = 8;
 
 const LEFT = new Set(['ArrowLeft', 'KeyA']);
 const RIGHT = new Set(['ArrowRight', 'KeyD']);
@@ -15,6 +17,9 @@ const DOWN = new Set(['ArrowDown', 'KeyS']);
 const CONFIRM = new Set(['Space', 'Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
 const EAT = new Set(['KeyQ']);
+/** F feeds the nearest campfire (1 wood); no clash with other keys. */
+const FEED = new Set(['KeyF']);
+const MUTE = new Set(['KeyM']);
 const GATHER = new Set(['KeyE']);
 const CRAFT_KEYS = { Digit1: 'campfire', Digit2: 'torch', Digit3: 'wall', Digit4: 'spear' };
 
@@ -22,6 +27,7 @@ export function createInput(canvas) {
   const keys = new Set();
   let actions = 0;
   let craft = null;
+  let feed = false;
   let mouseDown = false;
   let mouseClicked = false;
   const mouse = { x: 0, y: 0, inside: false };
@@ -33,6 +39,10 @@ export function createInput(canvas) {
       if (!event.repeat) actions |= ACTION_PAUSE;
     } else if (EAT.has(event.code)) {
       if (!event.repeat) actions |= ACTION_EAT;
+    } else if (MUTE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_MUTE;
+    } else if (FEED.has(event.code)) {
+      if (!event.repeat) feed = true;
     } else if (CRAFT_KEYS[event.code] && !event.repeat) {
       craft = CRAFT_KEYS[event.code];
     } else if (LEFT.has(event.code) || RIGHT.has(event.code) || UP.has(event.code) || DOWN.has(event.code) || GATHER.has(event.code)) {
@@ -107,6 +117,12 @@ export function createInput(canvas) {
       const c = craft;
       craft = null;
       return c;
+    },
+    /** True once per F press; the loop takes it. */
+    takeFeed() {
+      const f = feed;
+      feed = false;
+      return f;
     },
   };
 }

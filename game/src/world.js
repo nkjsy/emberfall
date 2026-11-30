@@ -8,7 +8,7 @@
 // plays the same world — that is what makes the screenshot scenes repeatable.
 
 import {
-  CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
+  BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
   PHASE, PLAYER, SCORE, SPEAR, TORCH_LIGHT, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
@@ -24,6 +24,8 @@ export const EVENT_OVER = 4;
 export const EVENT_CRAFT = 8;
 export const EVENT_WOLF = 16;
 export const EVENT_EAT = 32;
+/** A boar's charge bumped the player. */
+export const EVENT_BOAR_HIT = 64;
 
 const NODE_DEFS = {
   [KIND_TREE]: { amount: 4, radius: 26, resource: 'wood', name: 'tree' },
@@ -48,6 +50,7 @@ export function createWorld(seed, random) {
     nodes: [],
     structures: [],
     wolves: [],
+    boars: [],
     pickups: [],
     decor: [],
     pond: null,
@@ -56,11 +59,14 @@ export function createWorld(seed, random) {
     gathered: 0,
     built: 0,
     wolvesSlain: 0,
+    boarsSlain: 0,
     over: false,
     messages: [],
     spawnTimer: 0,
+    boarTimer: 0,
     lastPhase: 'dawn',
     wolfHintShown: false,
+    boarHintShown: false,
   };
 
   function say(text) {
@@ -116,6 +122,7 @@ export function createWorld(seed, random) {
     }
     state.structures = [];
     state.wolves = [];
+    state.boars = [];
     state.pickups = [];
     state.decor = [];
     for (const p of scatter(190, 60, true, false)) {
@@ -135,12 +142,47 @@ export function createWorld(seed, random) {
     state.gathered = 0;
     state.built = 0;
     state.wolvesSlain = 0;
+    state.boarsSlain = 0;
     state.over = false;
     state.messages = [];
     state.spawnTimer = 6;
+    state.boarTimer = 8;
     state.lastPhase = 'dawn';
     state.wolfHintShown = false;
+    state.boarHintShown = false;
+    // One boar starts in the central meadow, a fixed offset from the
+    // player, so the daytime valley is never empty of them.
+    state.boars.push(makeBoar(
+      clamp(state.player.x + 300, 60, WORLD.width - 60),
+      clamp(state.player.y + 180, 60, WORLD.height - 60),
+    ));
     say('Day 1 — gather wood and stone, build a campfire before dark.');
+  }
+
+  function makeBoar(x, y) {
+    return {
+      x, y, hp: BOAR.hp, flash: 0, attackCd: 0,
+      wx: x, wy: y, retarget: 2 + rng() * 3,
+      angry: false, angryT: 0, calmT: 0, fx: 1, fy: 0,
+    };
+  }
+
+  /** One more daytime boar, a few hundred paces from the player, never in
+   * the pond. All randomness comes from the seeded generator. */
+  function spawnBoar(px, py) {
+    for (let tries = 0; tries < 5; tries += 1) {
+      const a = rng() * Math.PI * 2;
+      const r = 380 + rng() * 300;
+      const x = clamp(px + Math.cos(a) * r, 60, WORLD.width - 60);
+      const y = clamp(py + Math.sin(a) * r, 60, WORLD.height - 60);
+      if (state.pond) {
+        const qx = (x - state.pond.x) / (state.pond.rx + 40);
+        const qy = (y - state.pond.y) / (state.pond.ry + 40);
+        if (qx * qx + qy * qy < 1) continue;
+      }
+      state.boars.push(makeBoar(x, y));
+      return;
+    }
   }
 
   function timeOfDay() {
@@ -168,7 +210,8 @@ export function createWorld(seed, random) {
 
   function score() {
     return (state.day - 1) * SCORE.perDay + state.gathered * SCORE.perGather
-      + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf;
+      + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf
+      + state.boarsSlain * SCORE.perBoar;
   }
 
   function nearestNode(x, y, maxDist) {
@@ -192,9 +235,21 @@ export function createWorld(seed, random) {
     return best;
   }
 
+  function nearestBoar(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const b of state.boars) {
+      const d = dist(x, y, b.x, b.y);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    return best;
+  }
+
+  /** Only a lit campfire counts: an unlit ring of stones gives no light,
+   * no ward and no cooking. */
   function nearCampfire(x, y, radius) {
     for (const s of state.structures) {
-      if (s.kind === 'campfire' && dist(x, y, s.x, s.y) < radius) return true;
+      if (s.kind === 'campfire' && s.lit && dist(x, y, s.x, s.y) < radius) return true;
     }
     return false;
   }
@@ -223,7 +278,11 @@ export function createWorld(seed, random) {
     if (ph !== state.lastPhase) {
       state.lastPhase = ph;
       if (ph === 'dusk') say('Dusk — night is coming. Get to your campfire.');
-      if (ph === 'night') say('Night — wolves are hunting.');
+      if (ph === 'night') {
+        say('Night — wolves are hunting.');
+        // Boars bed down at night: the dark belongs to the wolves.
+        state.boars = [];
+      }
     }
     for (const m of state.messages) m.ttl -= dt;
     state.messages = state.messages.filter((m) => m.ttl > 0);
@@ -324,25 +383,38 @@ export function createWorld(seed, random) {
       const ad = dist(p.x, p.y, ax, ay) || 1;
       p.fx = (ax - p.x) / ad;
       p.fy = (ay - p.y) / ad;
-      for (const w of state.wolves) {
-        const d = dist(p.x, p.y, w.x, w.y);
-        if (d > range + WOLF.radius) continue;
-        const dot = ((w.x - p.x) * p.fx + (w.y - p.y) * p.fy) / (d || 1);
+      const targets = [];
+      for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
+      for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
+      for (const { c, kind } of targets) {
+        const radius = kind === 'wolf' ? WOLF.radius : BOAR.radius;
+        const d = dist(p.x, p.y, c.x, c.y);
+        if (d > range + radius) continue;
+        const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
         if (dot < 0.2) continue;
-        w.hp -= damage;
-        w.flash = 0.15;
-        w.x += p.fx * 26;
-        w.y += p.fy * 26;
-        if (w.hp <= 0) {
-          w.dead = true;
-          state.wolvesSlain += 1;
-          state.pickups.push({ kind: 'meat', x: w.x, y: w.y, n: WOLF.meatDrop });
-          say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+        c.hp -= damage;
+        c.flash = 0.15;
+        c.x += p.fx * 26;
+        c.y += p.fy * 26;
+        // A struck boar turns and charges.
+        if (kind === 'boar') { c.angry = true; c.angryT = 3; }
+        if (c.hp <= 0) {
+          c.dead = true;
+          if (kind === 'wolf') {
+            state.wolvesSlain += 1;
+            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+            say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+          } else {
+            state.boarsSlain += 1;
+            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
+            say('Boar down — meat dropped! Walk over it to pick it up.');
+          }
           events |= EVENT_WOLF;
         }
       }
     }
     state.wolves = state.wolves.filter((w) => !w.dead);
+    state.boars = state.boars.filter((b) => !b.dead);
 
     // --- crafting ---
     if (input.craft && p.craftCd <= 0 && !harmless) {
@@ -359,8 +431,11 @@ export function createWorld(seed, random) {
           state.built += 1;
           events |= EVENT_CRAFT;
           if (input.craft === 'campfire') {
-            state.structures.push({ kind: 'campfire', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
-            say('Campfire built — its light keeps wolves away.');
+            state.structures.push({
+              kind: 'campfire', x: p.x + p.fx * 56, y: p.y + p.fy * 56,
+              lit: true, fuel: CAMPFIRE.fuelStart, warned: false,
+            });
+            say('Campfire built — its light keeps wolves away. Feed it wood (F).');
           } else if (input.craft === 'wall') {
             // Walls go to the player's side (perpendicular to facing), so
             // they never land on top of the campfire in front of them.
@@ -380,6 +455,36 @@ export function createWorld(seed, random) {
         } else {
           say(`Need ${Object.entries(recipe).filter(([k]) => k !== 'key' && k !== 'name').map(([k, v]) => `${v} ${k}`).join(', ')} for a ${recipe.name}.`);
           p.craftCd = 0.5;
+        }
+      }
+    }
+
+    // --- feeding the campfire ---
+    // F near a fire spends 1 wood for +30 fuel; near an unlit fire it
+    // relights it at 30 fuel. No fire nearby, nothing happens.
+    if (input.feed && !harmless) {
+      let fire = null;
+      let bestD = CAMPFIRE.feedRange;
+      for (const s of state.structures) {
+        if (s.kind !== 'campfire') continue;
+        const d = dist(p.x, p.y, s.x, s.y);
+        if (d < bestD) { bestD = d; fire = s; }
+      }
+      if (fire) {
+        if (state.inv.wood >= 1) {
+          state.inv.wood -= 1;
+          if (fire.lit) {
+            fire.fuel = Math.min(CAMPFIRE.fuelMax, fire.fuel + CAMPFIRE.feedFuel);
+            say('Fed the campfire (+30 fuel).');
+          } else {
+            fire.fuel = CAMPFIRE.relightFuel;
+            fire.lit = true;
+            fire.warned = false;
+            say('Campfire relit — its light keeps wolves away.');
+          }
+          events |= EVENT_CRAFT;
+        } else {
+          say(fire.lit ? 'Need wood to feed the campfire.' : 'Need wood to relight the campfire.');
         }
       }
     }
@@ -411,6 +516,24 @@ export function createWorld(seed, random) {
       }
     }
     state.pickups = state.pickups.filter((pk) => !pk.taken);
+
+    // --- campfire fuel ---
+    if (!harmless) {
+      for (const s of state.structures) {
+        if (s.kind !== 'campfire' || !s.lit) continue;
+        s.fuel -= CAMPFIRE.drainPerSec * dt;
+        if (s.fuel > CAMPFIRE.warnAt) s.warned = false;
+        else if (!s.warned) {
+          s.warned = true;
+          say('Your campfire is dying — feed it wood (F).');
+        }
+        if (s.fuel <= 0) {
+          s.fuel = 0;
+          s.lit = false;
+          say('Your campfire went out — press F near it with wood to relight.');
+        }
+      }
+    }
 
     // --- wolves ---
     if (!harmless) {
@@ -447,7 +570,7 @@ export function createWorld(seed, random) {
         let tx = p.x;
         let ty = p.y;
         if (inWard) {
-          const fire = state.structures.find((s) => s.kind === 'campfire' && dist(w.x, w.y, s.x, s.y) < WOLF.fireWard);
+          const fire = state.structures.find((s) => s.kind === 'campfire' && s.lit && dist(w.x, w.y, s.x, s.y) < WOLF.fireWard);
           const a = Math.atan2(w.y - fire.y, w.x - fire.x);
           tx = fire.x + Math.cos(a) * (WOLF.fireWard + 60);
           ty = fire.y + Math.sin(a) * (WOLF.fireWard + 60);
@@ -498,12 +621,115 @@ export function createWorld(seed, random) {
         }
       }
     }
+
+    // --- boars ---
+    // Daytime only: boars bed down at night (cleared on the phase
+    // change). Grazers wander slowly, flee the player at a walkable
+    // speed, and charge when struck or cornered.
+    if (!harmless && ph !== 'night') {
+      if (state.boars.length < BOAR.maxDay) {
+        state.boarTimer -= dt;
+        if (state.boarTimer <= 0) {
+          state.boarTimer = 5;
+          spawnBoar(p.x, p.y);
+        }
+      }
+      if (!state.boarHintShown && state.boars.some((b) => dist(b.x, b.y, p.x, p.y) < 260)) {
+        state.boarHintShown = true;
+        say('A wild boar! It flees — but corner it and it charges. Boars drop meat.');
+      }
+      for (const b of state.boars) {
+        if (b.flash > 0) b.flash -= dt;
+        if (b.attackCd > 0) b.attackCd -= dt;
+        if (b.calmT > 0) b.calmT -= dt;
+        if (b.angryT > 0) {
+          b.angryT -= dt;
+          if (b.angryT <= 0) b.angry = false;
+        }
+        const d = dist(b.x, b.y, p.x, p.y);
+        let tx;
+        let ty;
+        let speed;
+        if (b.angry) {
+          tx = p.x;
+          ty = p.y;
+          speed = BOAR.chargeSpeed;
+        } else if (d < BOAR.fleeRange) {
+          if (d < BOAR.chargeRange && b.calmT <= 0) {
+            // Cornered: turn and charge instead of fleeing.
+            b.angry = true;
+            b.angryT = 3;
+            tx = p.x;
+            ty = p.y;
+            speed = BOAR.chargeSpeed;
+          } else {
+            const a = Math.atan2(b.y - p.y, b.x - p.x);
+            tx = b.x + Math.cos(a) * 100;
+            ty = b.y + Math.sin(a) * 100;
+            speed = BOAR.speed;
+          }
+        } else {
+          b.retarget -= dt;
+          if (b.retarget <= 0 || dist(b.x, b.y, b.wx, b.wy) < 24) {
+            b.retarget = 4 + rng() * 4;
+            const a = rng() * Math.PI * 2;
+            const r = 60 + rng() * 120;
+            b.wx = clamp(b.x + Math.cos(a) * r, 40, WORLD.width - 40);
+            b.wy = clamp(b.y + Math.sin(a) * r, 40, WORLD.height - 40);
+          }
+          tx = b.wx;
+          ty = b.wy;
+          speed = BOAR.grazeSpeed;
+        }
+        const td = dist(b.x, b.y, tx, ty) || 1;
+        const vx = ((tx - b.x) / td) * speed * dt;
+        const vy = ((ty - b.y) / td) * speed * dt;
+        b.x += vx;
+        b.y += vy;
+        if (Math.hypot(vx, vy) > 0.001) {
+          const l = Math.hypot(vx, vy);
+          b.fx = vx / l;
+          b.fy = vy / l;
+        }
+        b.x = clamp(b.x, 20, WORLD.width - 20);
+        b.y = clamp(b.y, 20, WORLD.height - 20);
+        for (const n of state.nodes) {
+          if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
+            const nd = dist(b.x, b.y, n.x, n.y);
+            const min = n.radius * 0.8 + BOAR.radius;
+            if (nd > 0.001 && nd < min) {
+              b.x += ((b.x - n.x) / nd) * (min - nd);
+              b.y += ((b.y - n.y) / nd) * (min - nd);
+            }
+          }
+        }
+        if (b.angry && d < BOAR.radius + PLAYER.radius + 4 && b.attackCd <= 0 && p.invuln <= 0) {
+          b.attackCd = BOAR.attackCooldown;
+          b.angry = false;
+          b.angryT = 0;
+          // One bump, then it backs off for a moment instead of
+          // charging again at once.
+          b.calmT = 1.5;
+          p.hp -= BOAR.damage;
+          p.invuln = PLAYER.invulnerable;
+          p.x += ((p.x - b.x) / (d || 1)) * 20;
+          p.y += ((p.y - b.y) / (d || 1)) * 20;
+          events |= EVENT_BOAR_HIT;
+          if (p.hp <= 0) {
+            p.hp = 0;
+            state.over = true;
+            return events | EVENT_OVER;
+          }
+        }
+      }
+      state.boars = state.boars.filter((b) => !b.dead);
+    }
     return events;
   }
 
   reset();
   return {
     state, reset, step, timeOfDay, phase, lightLevel, score,
-    nearestNode, nearestWolf, nearCampfire,
+    nearestNode, nearestWolf, nearestBoar, nearCampfire,
   };
 }
