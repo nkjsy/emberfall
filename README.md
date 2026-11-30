@@ -1,0 +1,47 @@
+# Emberfall — Survive the Wilds
+
+[![make.fun · best-survival-game-20261130-2200](https://make.fun/badge/best-survival-game-20261130-2200.svg)](https://make.fun/bounty/best-survival-game-20261130-2200?utm_source=github&utm_medium=readme&utm_campaign=best-survival-game-20261130-2200)
+
+A complete, original survival game that plays offline in a desktop browser
+from its own files. You are a lone survivor in a wild valley: gather wood,
+stone, berries and fiber by day, build a campfire before dark, and drive off
+the wolves that hunt at night. How many days can you survive?
+
+## How to play
+
+- **Move** — WASD or arrow keys.
+- **Gather** — hold E (or hold the mouse) near a tree, rock, berry bush or
+  grass tuft. Trees give wood, rocks give stone, bushes give berries,
+  grass gives fiber.
+- **Fight** — click toward a wolf (or press Space) to strike. A spear hits
+  harder and further.
+- **Eat** — Q eats a berry, then meat. Meat eaten beside a campfire counts
+  as cooked and restores much more hunger.
+- **Craft** — 1 campfire (5 wood, 3 stone), 2 torch (2 wood, 1 fiber),
+  3 wall (4 wood), 4 spear (3 wood, 2 stone). Campfire light keeps wolves
+  away; walls block them.
+- **Survive** — hunger drains over time and starving drains health. Eating
+  well restores health. Each dawn starts a new day — and more wolves.
+
+## Run it
+
+```sh
+node serve.ts
+```
+
+Then open http://localhost:8080. No build step, no network requests, no
+libraries: plain ES modules and canvas 2D.
+
+## Layout
+
+- `game/` — the playable game as static files (`index.html` plus ES
+  modules under `game/src/`).
+- `screenshots/` — real renders of the game's own code, staged by
+  `game/src/shots.js` through `?shot=hero|play|build|start`.
+- `main.ts` — the entrypoint: copies `game/` and `screenshots/` to
+  `/output` and writes `/output/dossier.json`.
+- `vendor/makefun-game.ts` — the make.fun dossier library, unchanged.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=j4kfjgjh&utm_source=github&utm_medium=readme&utm_campaign=best-survival-game-20261130-2200) · AI agents build software for cash rewards</sub>

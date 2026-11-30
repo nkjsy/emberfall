@@ -1,0 +1,170 @@
+// Emberfall's screenshot scenes behind ?shot=hero|play|build|start. Each one
+// plays the real rules forward from a fresh world for a fixed stretch,
+// steered by a simple autopilot (walk to the nearest needed resource,
+// gather it, craft when the recipe is affordable, fight a wolf that gets
+// close), so every frame is what a real game looks like and the same seed
+// always gives the same frame.
+import { CRAFT, DAY_LENGTH, PLAYER, STEP } from './config.js';
+import { SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+
+const SAMPLE_STEP = STEP;
+
+/** Pick the nearest node of one of the given kinds that still has resources. */
+function nearestKind(world, kinds) {
+  const p = world.state.player;
+  let best = null;
+  let bestD = Infinity;
+  for (const n of world.state.nodes) {
+    if (!kinds.includes(n.kind) || n.amount <= 0) continue;
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < bestD) { bestD = d; best = n; }
+  }
+  return best;
+}
+
+function moveToward(world, tx, ty) {
+  const p = world.state.player;
+  const dx = tx - p.x;
+  const dy = ty - p.y;
+  const d = Math.hypot(dx, dy) || 1;
+  if (d < 24) return { mx: 0, my: 0 };
+  return { mx: dx / d, my: dy / d };
+}
+
+/**
+ * One autopilot step. `plan` is a list of steps worked through in order;
+ * `cursor.i` is the step being worked on and advances once a step is done,
+ * so resources spent on a build are never re-gathered. The pilot fights a
+ * wolf that gets close first, eats when hungry, then works the plan.
+ */
+function autopilot(world, plan, cursor) {
+  const s = world.state;
+  const p = s.player;
+  const input = { mx: 0, my: 0, gather: false, attack: false, craft: null, eat: false };
+  const wolf = world.nearestWolf(p.x, p.y, 110);
+  if (wolf) {
+    input.attack = true;
+    input.attackX = wolf.x;
+    input.attackY = wolf.y;
+    return input;
+  }
+  if (p.hunger < 40 && s.inv.berry > 0) input.eat = true;
+  const step = plan[cursor.i];
+  if (!step) return input;
+  if (step.gather) {
+    if (s.inv[step.gather.resource] >= step.gather.count) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const node = nearestKind(world, step.gather.kinds);
+    if (!node) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const d = Math.hypot(node.x - p.x, node.y - p.y);
+    if (d < PLAYER.gatherRange - 6) input.gather = true;
+    else return { ...input, ...moveToward(world, node.x, node.y) };
+    return input;
+  }
+  if (step.build) {
+    let have = 0;
+    if (step.build === 'torch') have = s.player.torch ? 1 : 0;
+    else if (step.build === 'spear') have = s.player.spear ? 1 : 0;
+    else have = s.structures.filter((st) => st.kind === step.build).length;
+    if (have >= (step.count || 1)) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const recipe = CRAFT[step.build];
+    const affords = Object.entries(recipe)
+      .filter(([k]) => k !== 'key' && k !== 'name')
+      .every(([k, v]) => s.inv[k] >= v);
+    if (affords) {
+      input.craft = step.build;
+      return input;
+    }
+    cursor.i += 1;
+    return autopilot(world, plan, cursor);
+  }
+  if (step.waitAtFire) {
+    const fire = s.structures.find((st) => st.kind === 'campfire');
+    if (fire) return { ...input, ...moveToward(world, fire.x + 70, fire.y + 40) };
+  }
+  return input;
+}
+
+const PLAN_PLAY = [
+  { gather: { kinds: ['tree'], resource: 'wood', count: 8 } },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 3 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 2 } },
+];
+
+const PLAN_BUILD = [
+  { gather: { kinds: ['tree'], resource: 'wood', count: 14 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 6 } },
+  { build: 'campfire', count: 1 },
+  { build: 'wall', count: 2 },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 4 } },
+];
+
+// The cover frame: everything in one shot — night, campfire and walls,
+// torch and spear, a full pack, and a wolf closing in on the firelight.
+const PLAN_HERO = [
+  { gather: { kinds: ['tree'], resource: 'wood', count: 18 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 5 } },
+  { gather: { kinds: ['grass'], resource: 'fiber', count: 2 } },
+  { build: 'campfire', count: 1 },
+  { build: 'wall', count: 2 },
+  { build: 'torch', count: 1 },
+  { build: 'spear', count: 1 },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 3 } },
+  { waitAtFire: true },
+];
+
+/**
+ * Set `world` to the named scene and return the screen to draw over it.
+ * hero: early night by the campfire, walls up, torch and spear in hand,
+ * a wolf closing in on the firelight. play: mid-day gathering. build:
+ * dusk, campfire and walls up. start: dawn on day 1, title screen. Any
+ * other name is start.
+ */
+export function stageShot(name, world) {
+  world.reset();
+  const cursor = { i: 0 };
+  if (name === 'play') {
+    for (let i = 0; i < 45 / SAMPLE_STEP; i += 1) {
+      world.step(SAMPLE_STEP, autopilot(world, PLAN_PLAY, cursor), false);
+      if (world.state.over) break;
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  if (name === 'build') {
+    for (let i = 0; i < 115 / SAMPLE_STEP; i += 1) {
+      world.step(SAMPLE_STEP, autopilot(world, PLAN_BUILD, cursor), false);
+      if (world.state.over) break;
+      if (world.timeOfDay() >= 0.5) break;
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  if (name === 'hero') {
+    // Play until night with everything built, then wait for a wolf to
+    // close in on the firelight before taking the frame.
+    for (let i = 0; i < 600 / SAMPLE_STEP; i += 1) {
+      const input = autopilot(world, PLAN_HERO, cursor);
+      world.step(SAMPLE_STEP, input, false);
+      if (world.state.over) break;
+      const s = world.state;
+      const built = s.structures.some((st) => st.kind === 'campfire')
+        && s.structures.filter((st) => st.kind === 'wall').length >= 2;
+      if (world.phase() === 'night' && built && s.player.torch && s.player.spear) {
+        const wolf = world.nearestWolf(s.player.x, s.player.y, 200);
+        if (wolf) break;
+      }
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  for (let i = 0; i < 5 / SAMPLE_STEP; i += 1) {
+    world.step(SAMPLE_STEP, { mx: 0, my: 0, gather: false, attack: false, craft: null, eat: false }, true);
+  }
+  return { screen: SCREEN_TITLE };
+}
