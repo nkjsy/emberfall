@@ -9,7 +9,7 @@
 
 import {
   BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
-  PHASE, PLAYER, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
+  PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -68,6 +68,10 @@ export function createWorld(seed, random) {
     wolfHintShown: false,
     boarHintShown: false,
     warmHintShown: false,
+    /** Seeded storm schedule: { day, start } with start as a time-of-day
+     * fraction. Day 1 always storms at 0.38, so the dusk frame is rainy. */
+    storms: [],
+    raining: false,
   };
 
   function say(text) {
@@ -152,6 +156,15 @@ export function createWorld(seed, random) {
     state.wolfHintShown = false;
     state.boarHintShown = false;
     state.warmHintShown = false;
+    // Storms on a seeded schedule of their own, so the main rng stream —
+    // and the world's layout — never shifts. Day 1 always storms at
+    // timeOfDay 0.38; later days roll 50%, always ending before night.
+    const stormRng = createRandom((seed ^ 0x9e3779b9) >>> 0);
+    state.storms = [{ day: 1, start: 0.38 }];
+    for (let d = 2; d <= 10; d += 1) {
+      if (stormRng() < 0.5) state.storms.push({ day: d, start: 0.15 + stormRng() * 0.23 });
+    }
+    state.raining = false;
     // One boar starts in the central meadow, a fixed offset from the
     // player, so the daytime valley is never empty of them.
     state.boars.push(makeBoar(
@@ -286,6 +299,14 @@ export function createWorld(seed, random) {
         state.boars = [];
       }
     }
+    // --- rain ---
+    // Storms run on the seeded schedule; rain doubles how fast a fire
+    // burns its fuel. Announced once when a storm rolls in.
+    const tod = timeOfDay();
+    const inStorm = state.storms.some((st) => st.day === state.day
+      && tod >= st.start && tod < st.start + RAIN.duration / DAY_LENGTH);
+    if (inStorm && !state.raining) say('Rain — a storm! It burns your firewood twice as fast.');
+    state.raining = inStorm;
     for (const m of state.messages) m.ttl -= dt;
     state.messages = state.messages.filter((m) => m.ttl > 0);
 
@@ -554,7 +575,8 @@ export function createWorld(seed, random) {
     if (!harmless) {
       for (const s of state.structures) {
         if (s.kind !== 'campfire' || !s.lit) continue;
-        s.fuel -= CAMPFIRE.drainPerSec * dt;
+        // Rain burns firewood twice as fast.
+        s.fuel -= CAMPFIRE.drainPerSec * (state.raining ? RAIN.fuelMultiplier : 1) * dt;
         if (s.fuel > CAMPFIRE.warnAt) s.warned = false;
         else if (!s.warned) {
           s.warned = true;

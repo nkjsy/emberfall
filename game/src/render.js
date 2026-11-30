@@ -595,6 +595,34 @@ export function createRenderer(canvas) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
+  /** Rain streaks and a darker sky during a storm, drawn after the night
+   * layer so the rain reads over the world but never over the HUD.
+   * Pure function of the clock, so a staged frame always looks the same. */
+  function drawRain(world, t) {
+    if (!world.state.raining) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = 'rgba(10, 16, 36, 0.16)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // A distant thunder flash, briefly, every few seconds.
+    const flashT = t % 9;
+    if (flashT < 0.15) {
+      ctx.fillStyle = `rgba(220, 228, 255, ${(0.10 * (1 - flashT / 0.15)).toFixed(3)})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    ctx.strokeStyle = 'rgba(174, 194, 224, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 70; i += 1) {
+      const x = ((i * 97.3 + t * 520) % (VIEW.width + 120)) - 60;
+      const y = ((i * 173.1 + t * 900) % (VIEW.height + 120)) - 60;
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 8, y + 16);
+    }
+    ctx.stroke();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   function drawHud(world) {
     const s = world.state;
     const p = s.player;
@@ -750,6 +778,7 @@ export function createRenderer(canvas) {
     drawCloudShadows(world, t);
     drawSparks(world, t);
     drawLighting(world, camera);
+    drawRain(world, t);
     drawPickupBeacons(world, camera, t);
     if (screen === SCREEN_PLAY) drawCampfireMarker(world, camera, t);
     const ph = world.phase();

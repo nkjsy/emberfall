@@ -40,6 +40,9 @@ survive?
   (slower with a torch) and refills by a lit campfire; by day it
   recovers on its own. At zero the cold drains health, so a night by
   the fire is safe and a night wandering is not.
+- **Rain** — about one storm every few days: diagonal rain, a darker
+  sky, a distant thunder flash. Rain burns campfire fuel twice as
+  fast, so a storm is the moment to feed the fire or take shelter.
 
 ## Run it
 

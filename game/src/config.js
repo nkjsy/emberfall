@@ -114,6 +114,13 @@ export function campfireLightRadius(fuel) {
   return CAMPFIRE.lightMin + (CAMPFIRE_LIGHT - CAMPFIRE.lightMin) * (fuel / CAMPFIRE.fuelMax);
 }
 
+/** Rain: seeded storm schedule. A storm lasts RAIN.duration seconds;
+ * campfire fuel drains RAIN.fuelMultiplier times faster in the rain. */
+export const RAIN = {
+  duration: 30,
+  fuelMultiplier: 2,
+};
+
 export const CRAFT = {
   campfire: { wood: 5, stone: 3, key: '1', name: 'Campfire' },
   torch: { wood: 2, fiber: 1, key: '2', name: 'Torch' },
