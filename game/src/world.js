@@ -8,8 +8,8 @@
 // plays the same world — that is what makes the screenshot scenes repeatable.
 
 import {
-  BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
-  PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
+  ALPHA, BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
+  NIGHT, PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -60,10 +60,13 @@ export function createWorld(seed, random) {
     built: 0,
     wolvesSlain: 0,
     boarsSlain: 0,
+    alphasSlain: 0,
     over: false,
     messages: [],
     spawnTimer: 0,
     boarTimer: 0,
+    /** The day an Alpha already spawned for (one Alpha per night). */
+    alphaSpawnedDay: 0,
     lastPhase: 'dawn',
     wolfHintShown: false,
     boarHintShown: false,
@@ -148,10 +151,12 @@ export function createWorld(seed, random) {
     state.built = 0;
     state.wolvesSlain = 0;
     state.boarsSlain = 0;
+    state.alphasSlain = 0;
     state.over = false;
     state.messages = [];
     state.spawnTimer = 6;
     state.boarTimer = 8;
+    state.alphaSpawnedDay = 0;
     state.lastPhase = 'dawn';
     state.wolfHintShown = false;
     state.boarHintShown = false;
@@ -226,7 +231,7 @@ export function createWorld(seed, random) {
   function score() {
     return (state.day - 1) * SCORE.perDay + state.gathered * SCORE.perGather
       + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf
-      + state.boarsSlain * SCORE.perBoar;
+      + state.boarsSlain * SCORE.perBoar + state.alphasSlain * SCORE.perAlpha;
   }
 
   function nearestNode(x, y, maxDist) {
@@ -441,7 +446,7 @@ export function createWorld(seed, random) {
       for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
       for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
       for (const { c, kind } of targets) {
-        const radius = kind === 'wolf' ? WOLF.radius : BOAR.radius;
+        const radius = kind === 'wolf' ? (c.alpha ? ALPHA.radius : WOLF.radius) : BOAR.radius;
         const d = dist(p.x, p.y, c.x, c.y);
         if (d > range + radius) continue;
         const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
@@ -455,9 +460,15 @@ export function createWorld(seed, random) {
         if (c.hp <= 0) {
           c.dead = true;
           if (kind === 'wolf') {
-            state.wolvesSlain += 1;
-            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
-            say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+            if (c.alpha) {
+              state.alphasSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop });
+              say('Alpha down — 4 meat dropped! Walk over it to pick it up.');
+            } else {
+              state.wolvesSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+              say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+            }
           } else {
             state.boarsSlain += 1;
             state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
@@ -591,9 +602,13 @@ export function createWorld(seed, random) {
     }
 
     // --- wolves ---
+    // Nights escalate: wolves get faster with the day and more of them
+    // hunt each night. From day 3 the first wolf of the night is an
+    // Alpha — bigger, darker, faster, worth 4 meat.
     if (!harmless) {
       const isNight = ph === 'night';
-      const want = isNight ? Math.min(2 + state.day, 6) : 0;
+      const wolfSpeed = WOLF.speed + Math.min(NIGHT.speedPerDay * (state.day - 1), NIGHT.speedCap);
+      const want = isNight ? Math.min(2 + state.day, NIGHT.maxWolves) : 0;
       if (isNight) {
         state.spawnTimer -= dt;
         if (state.spawnTimer <= 0 && state.wolves.length < want) {
@@ -606,10 +621,24 @@ export function createWorld(seed, random) {
           if (edge === 2) { x = 50; y = rng() * WORLD.height; }
           if (edge === 3) { x = WORLD.width - 50; y = rng() * WORLD.height; }
           if (dist(x, y, p.x, p.y) > 480) {
-            state.wolves.push({ x, y, hp: WOLF.hp, attackCd: 0, flash: 0, wx: 0, wy: 0 });
-            if (!state.wolfHintShown) {
-              state.wolfHintShown = true;
-              say('A wolf! Click on it to attack — wolves drop meat.');
+            if (state.day >= 3 && state.alphaSpawnedDay !== state.day) {
+              state.alphaSpawnedDay = state.day;
+              state.wolves.push({
+                x, y, hp: ALPHA.hp, damage: ALPHA.damage, radius: ALPHA.radius,
+                speed: wolfSpeed + ALPHA.speedBonus, alpha: true,
+                attackCd: 0, flash: 0, wx: 0, wy: 0,
+              });
+              say('An Alpha wolf! Bigger, faster — and it drops 4 meat.');
+            } else {
+              state.wolves.push({
+                x, y, hp: WOLF.hp, damage: WOLF.damage, radius: WOLF.radius,
+                speed: wolfSpeed, alpha: false,
+                attackCd: 0, flash: 0, wx: 0, wy: 0,
+              });
+              if (!state.wolfHintShown) {
+                state.wolfHintShown = true;
+                say('A wolf! Click on it to attack — wolves drop meat.');
+              }
             }
           }
         }
@@ -631,7 +660,7 @@ export function createWorld(seed, random) {
           ty = fire.y + Math.sin(a) * (WOLF.fireWard + 60);
         }
         const td = dist(w.x, w.y, tx, ty) || 1;
-        const speed = inWard ? WOLF.speed * 0.8 : WOLF.speed;
+        const speed = inWard ? w.speed * 0.8 : w.speed;
         w.x += ((tx - w.x) / td) * speed * dt;
         w.y += ((ty - w.y) / td) * speed * dt;
         w.x = clamp(w.x, 20, WORLD.width - 20);
@@ -639,16 +668,16 @@ export function createWorld(seed, random) {
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(w.x, w.y, n.x, n.y);
-            const min = n.radius * 0.8 + WOLF.radius;
+            const min = n.radius * 0.8 + w.radius;
             if (nd > 0.001 && nd < min) {
               w.x += ((w.x - n.x) / nd) * (min - nd);
               w.y += ((w.y - n.y) / nd) * (min - nd);
             }
           }
         }
-        if (!inWard && d < WOLF.radius + PLAYER.radius + 6 && w.attackCd <= 0 && p.invuln <= 0) {
+        if (!inWard && d < w.radius + PLAYER.radius + 6 && w.attackCd <= 0 && p.invuln <= 0) {
           w.attackCd = WOLF.attackCooldown;
-          p.hp -= WOLF.damage;
+          p.hp -= w.damage;
           p.invuln = PLAYER.invulnerable;
           p.x += ((p.x - w.x) / (d || 1)) * 26;
           p.y += ((p.y - w.y) / (d || 1)) * 26;
@@ -665,7 +694,7 @@ export function createWorld(seed, random) {
           const a = state.wolves[i];
           const b = state.wolves[j];
           const d = dist(a.x, a.y, b.x, b.y);
-          const min = WOLF.radius * 2;
+          const min = a.radius + b.radius;
           if (d > 0.001 && d < min) {
             const push = (min - d) / 2 / d;
             a.x += (a.x - b.x) * push;

@@ -36,6 +36,9 @@ survive?
   edge points back to your campfire when it is out of view.
 - **Survive** — hunger drains over time and starving drains health. Eating
   well restores health. Each dawn starts a new day — and more wolves.
+- **Alpha wolf** — nights escalate: wolves get faster and more of them
+  hunt each night. From day 3, one Alpha wolf hunts per night — bigger,
+  darker, faster, hits for 16, and drops 4 meat.
 - **Warmth** — a third bar. At night it drains away from firelight
   (slower with a torch) and refills by a lit campfire; by day it
   recovers on its own. At zero the cold drains health, so a night by

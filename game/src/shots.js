@@ -52,6 +52,15 @@ function autopilot(world, plan, cursor) {
     input.attackY = foe.y;
     return input;
   }
+  // Collect a dropped dinner before it piles up: the nearest meat
+  // pickup is worth the walk while the fire still burns.
+  let pk = null;
+  let pkD = 220;
+  for (const q of s.pickups) {
+    const d = Math.hypot(q.x - p.x, q.y - p.y);
+    if (d < pkD) { pkD = d; pk = q; }
+  }
+  if (pk) return { ...input, ...moveToward(world, pk.x, pk.y) };
   // Keep the fire alive while there is wood to spare.
   const fire = s.structures.find((st) => st.kind === 'campfire'
     && Math.hypot(st.x - p.x, st.y - p.y) < 110);
@@ -59,7 +68,8 @@ function autopilot(world, plan, cursor) {
     input.feed = true;
     return input;
   }
-  if (p.hunger < 40 && s.inv.berry > 0) input.eat = true;
+  // The pilot eats whatever it has when hungry, so it can last to day 3.
+  if (p.hunger < 50 && (s.inv.berry > 0 || s.inv.meat > 0)) input.eat = true;
   const step = plan[cursor.i];
   if (!step) return input;
   if (step.gather) {
@@ -132,17 +142,21 @@ const PLAN_BUILD = [
   { gather: { kinds: ['bush'], resource: 'berry', count: 4 } },
 ];
 
-// The cover frame: everything in one shot — night, campfire and walls,
-// torch and spear, a full pack, and a wolf closing in on the firelight.
+// The cover frame: everything in one shot — a day-3 night, campfire and
+// walls, torch and spear, a full pack, and the Alpha wolf closing in on
+// the firelight.
 const PLAN_HERO = [
-  { gather: { kinds: ['tree'], resource: 'wood', count: 18 } },
+  // Twelve spare wood rides along: the fire burns ~300 fuel between
+  // its building and the day-3 night, and F feeds it 30 a log.
+  { gather: { kinds: ['tree'], resource: 'wood', count: 30 } },
   { gather: { kinds: ['rock'], resource: 'stone', count: 5 } },
   { gather: { kinds: ['grass'], resource: 'fiber', count: 2 } },
   { build: 'campfire', count: 1 },
   { build: 'wall', count: 2 },
   { build: 'torch', count: 1 },
   { build: 'spear', count: 1 },
-  { gather: { kinds: ['bush'], resource: 'berry', count: 3 } },
+  // Six berries buys the food to last until the day-3 night.
+  { gather: { kinds: ['bush'], resource: 'berry', count: 6 } },
   { waitAtFire: true },
 ];
 
@@ -172,8 +186,8 @@ export function stageShot(name, world) {
     return { screen: SCREEN_PLAY };
   }
   if (name === 'hero') {
-    // Play until night with everything built, then wait for a wolf to
-    // close in on the firelight before taking the frame.
+    // Play until a day-3 night with everything built, then wait for the
+    // Alpha to close in on the firelight before taking the frame.
     for (let i = 0; i < 600 / SAMPLE_STEP; i += 1) {
       const input = autopilot(world, PLAN_HERO, cursor);
       world.step(SAMPLE_STEP, input, false);
@@ -181,9 +195,9 @@ export function stageShot(name, world) {
       const s = world.state;
       const built = s.structures.some((st) => st.kind === 'campfire')
         && s.structures.filter((st) => st.kind === 'wall').length >= 2;
-      if (world.phase() === 'night' && built && s.player.torch && s.player.spear) {
-        const wolf = world.nearestWolf(s.player.x, s.player.y, 200);
-        if (wolf) break;
+      if (world.phase() === 'night' && built && s.player.torch && s.player.spear && s.day >= 3) {
+        const alpha = s.wolves.find((w) => w.alpha);
+        if (alpha && Math.hypot(alpha.x - s.player.x, alpha.y - s.player.y) < 260) break;
       }
     }
     return { screen: SCREEN_PLAY };

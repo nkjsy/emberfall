@@ -246,31 +246,46 @@ export function createRenderer(canvas) {
     }
   }
 
+  /** A wolf, drawn facing right; an Alpha is 45% bigger, near-black,
+   * with two glowing red eyes. Drawn in local space so the Alpha
+   * scales cleanly. */
   function drawWolf(w, t) {
     const bob = Math.sin(t * 10 + w.x) * 1.5;
-    ctx.fillStyle = w.flash > 0 ? '#f2f0e4' : PALETTE.wolf;
+    const s = w.alpha ? 1.45 : 1;
+    const body = w.flash > 0 ? '#f2f0e4' : (w.alpha ? '#33363f' : PALETTE.wolf);
+    const dark = w.flash > 0 ? '#f2f0e4' : (w.alpha ? '#23252c' : PALETTE.wolfDark);
+    ctx.save();
+    ctx.translate(w.x, w.y + bob);
+    ctx.scale(s, s);
+    ctx.fillStyle = body;
     ctx.beginPath();
-    ctx.ellipse(w.x, w.y + bob, 22, 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 22, 12, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.ellipse(w.x + 20, w.y - 4 + bob, 10, 8, 0, 0, Math.PI * 2);
+    ctx.ellipse(20, -4, 10, 8, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.moveTo(w.x + 14, w.y - 10 + bob);
-    ctx.lineTo(w.x + 17, w.y - 20 + bob);
-    ctx.lineTo(w.x + 21, w.y - 10 + bob);
+    ctx.moveTo(14, -10);
+    ctx.lineTo(17, -20);
+    ctx.lineTo(21, -10);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = w.flash > 0 ? '#f2f0e4' : PALETTE.wolfDark;
+    ctx.strokeStyle = dark;
     ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.moveTo(w.x - 20, w.y + bob);
-    ctx.quadraticCurveTo(w.x - 30, w.y - 6 + bob, w.x - 26, w.y - 12 + bob);
+    ctx.moveTo(-20, 0);
+    ctx.quadraticCurveTo(-30, -6, -26, -12);
     ctx.stroke();
     ctx.fillStyle = PALETTE.wolfEye;
     ctx.beginPath();
-    ctx.arc(w.x + 23, w.y - 5 + bob, 2.5, 0, Math.PI * 2);
+    ctx.arc(23, -5, 2.5, 0, Math.PI * 2);
     ctx.fill();
+    if (w.alpha) {
+      ctx.beginPath();
+      ctx.arc(23, 1, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   /** A wild boar: bigger and browner than a wolf, with a bristly back,
@@ -520,9 +535,16 @@ export function createRenderer(canvas) {
 
   /** A pulsing ring over every dropped pickup, drawn after the night
    * layer so a wolf's meat can be found in the dark instead of only
-   * once you are standing on it. Pure function of the clock. */
+   * once you are standing on it. Only the five nearest drops glow, so
+   * a long night of kills never turns the frame into noise.
+   * Pure function of the clock. */
   function drawPickupBeacons(world, camera, t) {
-    for (const pk of world.state.pickups) {
+    const p = world.state.player;
+    const near = world.state.pickups
+      .map((pk) => ({ pk, d: Math.hypot(pk.x - p.x, pk.y - p.y) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 5);
+    for (const { pk } of near) {
       const s = toScreen(pk.x, pk.y, camera);
       if (s.x < -40 || s.x > canvas.width + 40 || s.y < -40 || s.y > canvas.height + 40) continue;
       const pulse = 1 + 0.18 * Math.sin(t * 4);
@@ -795,6 +817,7 @@ export function createRenderer(canvas) {
         'WASD or arrows to move. Click or E to gather and fight. Q to eat.',
         'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night — and drop meat.',
         'Boars graze by day and drop meat too. Feed your campfire with F — wood keeps it lit.',
+        'Nights get harder — from day 3 an Alpha wolf hunts.',
         'Quiet music plays after you start — M mutes all sound.',
         best > 0 ? `Best: ${best} days survived.` : 'How many days can you survive?',
       ], 'Press Space or click to start');

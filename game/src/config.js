@@ -69,6 +69,23 @@ export const WOLF = {
   meatDrop: 2,
 };
 
+/** The Alpha wolf: bigger, darker, faster, from day 3. One per night. */
+export const ALPHA = {
+  radius: 22,
+  hp: 90,
+  damage: 16,
+  speedBonus: 15,
+  meatDrop: 4,
+};
+
+/** Nights escalate: wolf speed rises with the day (capped), and more
+ * wolves hunt each night (capped). */
+export const NIGHT = {
+  speedPerDay: 8,
+  speedCap: 32,
+  maxWolves: 7,
+};
+
 /** Wild boars graze by day. They flee from the player, but a boar that is
  * attacked or cornered charges and bumps the player; boars bed down and
  * vanish at night, so night stays wolves-only. */
@@ -133,7 +150,7 @@ export const EAT_BERRY = 18;
 export const EAT_MEAT = 15;
 export const EAT_MEAT_COOKED = 35;
 
-export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15 };
+export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15, perAlpha: 25 };
 
 export const PALETTE = {
   backdrop: '#0b0e14',
