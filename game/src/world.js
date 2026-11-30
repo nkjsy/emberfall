@@ -60,6 +60,7 @@ export function createWorld(seed, random) {
     messages: [],
     spawnTimer: 0,
     lastPhase: 'dawn',
+    wolfHintShown: false,
   };
 
   function say(text) {
@@ -138,6 +139,7 @@ export function createWorld(seed, random) {
     state.messages = [];
     state.spawnTimer = 6;
     state.lastPhase = 'dawn';
+    state.wolfHintShown = false;
     say('Day 1 — gather wood and stone, build a campfire before dark.');
   }
 
@@ -335,7 +337,7 @@ export function createWorld(seed, random) {
           w.dead = true;
           state.wolvesSlain += 1;
           state.pickups.push({ kind: 'meat', x: w.x, y: w.y, n: WOLF.meatDrop });
-          say('Wolf driven off — +2 meat.');
+          say('Wolf driven off — meat dropped! Walk over it to pick it up.');
           events |= EVENT_WOLF;
         }
       }
@@ -404,6 +406,7 @@ export function createWorld(seed, random) {
       if (dist(p.x, p.y, pk.x, pk.y) < 30) {
         state.inv[pk.kind] += pk.n;
         pk.taken = true;
+        if (pk.kind === 'meat') say('Meat picked up — press Q to eat; by a campfire it restores +35 hunger.');
         events |= EVENT_GATHER;
       }
     }
@@ -426,6 +429,10 @@ export function createWorld(seed, random) {
           if (edge === 3) { x = WORLD.width - 50; y = rng() * WORLD.height; }
           if (dist(x, y, p.x, p.y) > 480) {
             state.wolves.push({ x, y, hp: WOLF.hp, attackCd: 0, flash: 0, wx: 0, wy: 0 });
+            if (!state.wolfHintShown) {
+              state.wolfHintShown = true;
+              say('A wolf! Click on it to attack — wolves drop meat.');
+            }
           }
         }
       } else if (state.wolves.length > 0 && ph === 'dawn') {

@@ -124,7 +124,7 @@ function runGame() {
     };
   }
 
-  function playInput() {
+  function playInput(attackKey) {
     const mv = input.move();
     const mw = mouseWorld();
     const p = world.state.player;
@@ -149,6 +149,14 @@ function runGame() {
       if (!node || Math.hypot(node.x - p.x, node.y - p.y) >= PLAYER.gatherRange) {
         attack = true;
       }
+    }
+    // Space strikes toward where the player faces, so the game is fully
+    // playable from the keyboard; a click already attacking wins, so one
+    // press never strikes twice.
+    if (attackKey && !attack) {
+      attack = true;
+      attackX = p.x + p.fx * 120;
+      attackY = p.y + p.fy * 120;
     }
     return {
       mx: mv.mx, my: mv.my, gather, attack, attackX, attackY,
@@ -175,7 +183,7 @@ function runGame() {
       announce('Paused.');
       return;
     }
-    const gameInput = playInput();
+    const gameInput = playInput((actions & ACTION_CONFIRM) !== 0);
     if (actions & ACTION_EAT) gameInput.eat = true;
     const events = world.step(STEP, gameInput, false);
     if (events & EVENT_GATHER) audioApi.pickup();

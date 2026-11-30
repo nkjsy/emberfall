@@ -14,12 +14,14 @@ the wolves that hunt at night. How many days can you survive?
   grass tuft. Trees give wood, rocks give stone, bushes give berries,
   grass gives fiber.
 - **Fight** — click toward a wolf (or press Space) to strike. A spear hits
-  harder and further.
+  harder and further. Wolves drop meat — walk over the glowing drop to
+  pick it up.
 - **Eat** — Q eats a berry, then meat. Meat eaten beside a campfire counts
   as cooked and restores much more hunger.
 - **Craft** — 1 campfire (5 wood, 3 stone), 2 torch (2 wood, 1 fiber),
   3 wall (4 wood), 4 spear (3 wood, 2 stone). Campfire light keeps wolves
-  away; walls block them.
+  away; walls block them. At dusk and night a flame marker at the screen
+  edge points back to your campfire when it is out of view.
 - **Survive** — hunger drains over time and starving drains health. Eating
   well restores health. Each dawn starts a new day — and more wolves.
 

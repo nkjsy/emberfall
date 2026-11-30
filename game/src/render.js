@@ -443,6 +443,82 @@ export function createRenderer(canvas) {
     ctx.drawImage(lightCanvas, 0, 0);
   }
 
+  /** A pulsing ring over every dropped pickup, drawn after the night
+   * layer so a wolf's meat can be found in the dark instead of only
+   * once you are standing on it. Pure function of the clock. */
+  function drawPickupBeacons(world, camera, t) {
+    for (const pk of world.state.pickups) {
+      const s = toScreen(pk.x, pk.y, camera);
+      if (s.x < -40 || s.x > canvas.width + 40 || s.y < -40 || s.y > canvas.height + 40) continue;
+      const pulse = 1 + 0.18 * Math.sin(t * 4);
+      const r = 20 * view.scale * pulse;
+      ctx.strokeStyle = 'rgba(255, 178, 80, 0.9)';
+      ctx.lineWidth = 2.5 * view.scale;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 233, 138, 0.95)';
+      ctx.font = `bold ${Math.round(13 * view.scale)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(`MEAT x${pk.n}`, s.x, s.y - r - 6 * view.scale);
+    }
+  }
+
+  /** When a campfire is off-screen at dusk or night, a flame marker at
+   * the screen edge points back to it — the fire is the safe place, so
+   * the player must be able to find it in the dark. Nothing is drawn
+   * while the fire is on screen. Pure function of state and clock. */
+  function drawCampfireMarker(world, camera, t) {
+    const ph = world.phase();
+    if (ph !== 'dusk' && ph !== 'night') return;
+    const p = world.state.player;
+    let fire = null;
+    let bestD = Infinity;
+    for (const s of world.state.structures) {
+      if (s.kind !== 'campfire') continue;
+      const d = Math.hypot(s.x - p.x, s.y - p.y);
+      if (d < bestD) { bestD = d; fire = s; }
+    }
+    if (!fire) return;
+    const sx = fire.x - camera.x;
+    const sy = fire.y - camera.y;
+    if (sx > -20 && sx < VIEW.width + 20 && sy > -20 && sy < VIEW.height + 20) return;
+    const mx = clamp(sx, 70, VIEW.width - 70);
+    const my = clamp(sy, 110, VIEW.height - 70);
+    const ang = Math.atan2(sy - my, sx - mx);
+    const glow = 0.65 + 0.35 * Math.sin(t * 3);
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.globalAlpha = 0.25 * glow;
+    ctx.fillStyle = PALETTE.fire;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.rotate(ang);
+    ctx.fillStyle = PALETTE.fire;
+    ctx.beginPath();
+    ctx.moveTo(16, 0);
+    ctx.lineTo(-8, -9);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-8, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PALETTE.fireCore;
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-4, -4.5);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-4, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    text('Campfire', mx, my + 44, 16, '#ffe9a8', 'center', 'top');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   function drawHud(world) {
     const s = world.state;
     const p = s.player;
@@ -515,7 +591,7 @@ export function createRenderer(canvas) {
 
     const camp = s.structures.some((st) => st.kind === 'campfire');
     let objective = 'Gather wood and stone — press 1 to build a campfire';
-    if (world.phase() === 'night') objective = s.wolves.length > 0 ? 'Wolves! Fight with clicks or stay by the firelight' : 'Night — stay near firelight and watch for wolves';
+    if (world.phase() === 'night') objective = s.wolves.length > 0 ? 'Wolves! Click to fight — they drop meat. Stay by the firelight' : 'Night — stay near firelight and watch for wolves';
     else if (!camp && world.phase() === 'dusk') objective = 'Night is almost here — build your campfire now (press 1)';
     else if (camp) objective = 'Campfire lit — gather more, craft a spear (4), survive';
     text(objective, VIEW.width / 2, 84, 19, '#ffe9a8', 'center', 'top');
@@ -581,6 +657,8 @@ export function createRenderer(canvas) {
     drawCloudShadows(world, t);
     drawSparks(world, t);
     drawLighting(world, camera);
+    drawPickupBeacons(world, camera, t);
+    if (screen === SCREEN_PLAY) drawCampfireMarker(world, camera, t);
     const ph = world.phase();
     if (ph === 'dusk' || ph === 'dawn') {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -593,7 +671,7 @@ export function createRenderer(canvas) {
       drawPanel('EMBERFALL', [
         'A survival game: gather, build, and live through the night.',
         'WASD or arrows to move. Click or E to gather and fight. Q to eat.',
-        'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night.',
+        'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night — and drop meat.',
         best > 0 ? `Best: ${best} days survived.` : 'How many days can you survive?',
       ], 'Press Space or click to start');
       return;
