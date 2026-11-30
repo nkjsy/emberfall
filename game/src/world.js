@@ -9,7 +9,7 @@
 
 import {
   BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
-  PHASE, PLAYER, SCORE, SPEAR, TORCH_LIGHT, WOLF, WORLD,
+  PHASE, PLAYER, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -67,6 +67,7 @@ export function createWorld(seed, random) {
     lastPhase: 'dawn',
     wolfHintShown: false,
     boarHintShown: false,
+    warmHintShown: false,
   };
 
   function say(text) {
@@ -101,7 +102,7 @@ export function createWorld(seed, random) {
     state.pond = { x: WORLD.width * 0.24, y: WORLD.height * 0.3, rx: 250, ry: 140 };
     state.player = {
       x: WORLD.width / 2, y: WORLD.height / 2, fx: 0, fy: -1,
-      hp: PLAYER.hpMax, hunger: PLAYER.hungerMax, invuln: 0,
+      hp: PLAYER.hpMax, hunger: PLAYER.hungerMax, warmth: WARMTH.max, invuln: 0,
       torch: false, spear: false, attackCd: 0, swing: 0,
       gatherTarget: null, gatherProgress: 0, craftCd: 0,
     };
@@ -150,6 +151,7 @@ export function createWorld(seed, random) {
     state.lastPhase = 'dawn';
     state.wolfHintShown = false;
     state.boarHintShown = false;
+    state.warmHintShown = false;
     // One boar starts in the central meadow, a fixed offset from the
     // player, so the daytime valley is never empty of them.
     state.boars.push(makeBoar(
@@ -297,8 +299,39 @@ export function createWorld(seed, random) {
           state.over = true;
           return events | EVENT_OVER;
         }
-      } else if (p.hunger > 60 && p.hp < PLAYER.hpMax) {
+      } else if (p.hunger > 60 && p.hp < PLAYER.hpMax && p.warmth > 0) {
+        // No recovering while frozen: the cold comes first.
         p.hp = Math.min(PLAYER.hpMax, p.hp + PLAYER.regen * dt);
+      }
+    }
+    // --- warmth ---
+    // Night cold: drains away from firelight, slower with a torch,
+    // refills fast by a lit campfire and slowly by day. At zero the
+    // cold drains health like starving does.
+    if (!harmless) {
+      if (ph === 'night') {
+        if (nearCampfire(p.x, p.y, CAMPFIRE_LIGHT)) {
+          p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.fireRegen * dt);
+        } else if (p.torch) {
+          p.warmth = Math.max(0, p.warmth - WARMTH.torchDrain * dt);
+        } else {
+          p.warmth = Math.max(0, p.warmth - WARMTH.nightDrain * dt);
+        }
+      } else {
+        p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.dayRegen * dt);
+      }
+      if (p.warmth < WARMTH.warnAt && !state.warmHintShown) {
+        state.warmHintShown = true;
+        say('You are freezing — get to your campfire!');
+      }
+      if (p.warmth > 50) state.warmHintShown = false;
+      if (p.warmth <= 0) {
+        p.hp -= WARMTH.freezeDamage * dt;
+        if (p.hp <= 0) {
+          p.hp = 0;
+          state.over = true;
+          return events | EVENT_OVER;
+        }
       }
     }
     if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);

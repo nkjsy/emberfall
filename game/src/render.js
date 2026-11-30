@@ -611,6 +611,7 @@ export function createRenderer(canvas) {
     };
     bar(24, 24, 220, `Health ${Math.ceil(p.hp)}`, p.hp / 100, PALETTE.hp);
     bar(24, 66, 220, `Hunger ${Math.ceil(p.hunger)}`, p.hunger / 100, PALETTE.hunger);
+    bar(24, 108, 220, `Warmth ${Math.ceil(p.warmth)}`, p.warmth / 100, '#6fb7e8');
     const cx = VIEW.width / 2;
     ctx.fillStyle = PALETTE.panel;
     roundRect(ctx, cx - 110, 14, 220, 52, 10);

@@ -38,6 +38,26 @@ export const SPEAR = { range: 108, damage: 16 };
 export const TORCH_LIGHT = 175;
 export const PLAYER_LIGHT = 90;
 
+/** Warmth: a third survival bar. It drains at night away from firelight
+ * (slower with a torch), refills fast by a lit campfire and slowly by
+ * day. At zero the cold drains health like starving does. */
+export const WARMTH = {
+  max: 100,
+  /** Lost per second at night, away from firelight. A full night out
+   * (about 38s) drains about 134, so a wanderer freezes near dawn. */
+  nightDrain: 3.5,
+  /** Lost per second at night while carrying a lit torch. */
+  torchDrain: 1.2,
+  /** Regained per second near a lit campfire. */
+  fireRegen: 6,
+  /** Regained per second by day. */
+  dayRegen: 2,
+  /** Health lost per second while frozen (warmth 0). */
+  freezeDamage: 3,
+  /** Warn once below this warmth. */
+  warnAt: 25,
+};
+
 export const WOLF = {
   radius: 15,
   speed: 165,

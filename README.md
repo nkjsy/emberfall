@@ -36,6 +36,10 @@ survive?
   edge points back to your campfire when it is out of view.
 - **Survive** — hunger drains over time and starving drains health. Eating
   well restores health. Each dawn starts a new day — and more wolves.
+- **Warmth** — a third bar. At night it drains away from firelight
+  (slower with a torch) and refills by a lit campfire; by day it
+  recovers on its own. At zero the cold drains health, so a night by
+  the fire is safe and a night wandering is not.
 
 ## Run it
 
