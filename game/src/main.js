@@ -9,7 +9,7 @@
 // window.__shotReady for a screenshot.
 import { BEST_KEY, CRAFT, PLAYER, STEP, VIEW, WORLD } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_WIN, EVENT_WOLF } from './world.js';
+import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_STRIKE, EVENT_WIN, EVENT_WOLF } from './world.js';
 import { ACTION_CONFIRM, ACTION_EAT, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { createMusic } from './music.js';
@@ -213,10 +213,15 @@ function runGame() {
     }
     const gameInput = playInput((actions & ACTION_CONFIRM) !== 0);
     if (actions & ACTION_EAT) gameInput.eat = true;
+    // A swing is its own sound: it fires when the attack starts, before
+    // the step decides whether it landed.
+    const swung = gameInput.attack && world.state.player.attackCd <= 0;
     const events = world.step(STEP, gameInput, false);
-    if (events & EVENT_GATHER) audioApi.pickup();
+    if (swung) audioApi.swing();
+    if (events & EVENT_GATHER) audioApi.gatherTick(world.state.lastGather);
     if (events & EVENT_CRAFT) audioApi.craft();
     if (events & EVENT_EAT) audioApi.eat();
+    if (events & EVENT_STRIKE) audioApi.thud();
     if (events & EVENT_HIT) {
       audioApi.hurt();
       announce(`A wolf bit you! Health ${Math.ceil(world.state.player.hp)}.`);
@@ -225,7 +230,7 @@ function runGame() {
       audioApi.hurt();
       announce(`A boar charged you! Health ${Math.ceil(world.state.player.hp)}.`);
     }
-    if (events & EVENT_WOLF) audioApi.pickup();
+    if (events & EVENT_WOLF) audioApi.kill();
     if (events & EVENT_OVER) endGame();
     if (events & EVENT_WIN) endWin();
     // Music follows the game, never the other way round: plain values in.

@@ -30,6 +30,10 @@ survive?
 - **Music** — a quiet procedural soundtrack starts when you start the
   game: soft chords by day, sparser low notes at night, a short motif
   when a wolf closes in. M mutes the music and the sound effects together.
+- **Sound effects** — gathering ticks by resource (wood low, stone
+  lower, berry higher, fiber mid, embercap a soft chime); a swing
+  whooshes, a hit lands with a thud, and a kill plays two descending
+  notes. All synthesized, all quiet, all muted by M.
 - **Embercap** — glowing violet mushrooms scattered away from the
   campfire. They only open at night: gather one after dark and it is
   eaten on the spot for +12 hunger and 5 score. Leaving the firelight

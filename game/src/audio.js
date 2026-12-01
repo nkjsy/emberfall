@@ -46,6 +46,25 @@ export function createAudio() {
     setMuted(m) { muted = !!m; },
     isMuted() { return muted; },
     chop() { tone(180, 0.08, 'square', 0.08, 90); },
+    /** One gather tick, pitched by resource: wood low, stone lower,
+     * berry higher, fiber mid, embercap a soft chime. */
+    gatherTick(resource) {
+      if (resource === 'wood') { this.chop(); return; }
+      const pitch = {
+        stone: [110, 'square'], berry: [520, 'sine'],
+        fiber: [300, 'triangle'], embercap: [880, 'sine'],
+      }[resource] || [300, 'sine'];
+      tone(pitch[0], 0.07, pitch[1], 0.09, pitch[0] * 0.6);
+    },
+    /** A swing whoosh: a fast downward slide, quiet. */
+    swing() { tone(700, 0.12, 'sawtooth', 0.05, 180); },
+    /** A hit landing: a low thump. */
+    thud() { tone(100, 0.12, 'sine', 0.15, 45); },
+    /** A kill: two descending notes, a little heavier than a thud. */
+    kill() {
+      tone(220, 0.12, 'triangle', 0.12, 130);
+      setTimeout(() => tone(130, 0.2, 'triangle', 0.12, 70), 90);
+    },
     pickup() { tone(620, 0.09, 'sine', 0.1, 920); },
     craft() { tone(320, 0.12, 'triangle', 0.12, 520); tone(520, 0.14, 'triangle', 0.1, 780); },
     eat() { tone(440, 0.1, 'sine', 0.1, 330); },

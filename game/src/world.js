@@ -29,6 +29,8 @@ export const EVENT_EAT = 32;
 export const EVENT_BOAR_HIT = 64;
 /** The rescue dawn arrived with the beacon lit: the run is won. */
 export const EVENT_WIN = 128;
+/** The player's strike connected with a wolf or boar. */
+export const EVENT_STRIKE = 256;
 
 const NODE_DEFS = {
   [KIND_TREE]: { amount: 4, radius: 26, resource: 'wood', name: 'tree' },
@@ -78,6 +80,8 @@ export function createWorld(seed, random) {
     messages: [],
     /** Transient floating texts (+1 wood, -16, ...). Visual only. */
     floaters: [],
+    /** Resource of the most recent gather, for the gather-tick sound. */
+    lastGather: '',
     spawnTimer: 0,
     boarTimer: 0,
     /** The day an Alpha already spawned for (one Alpha per night). */
@@ -188,6 +192,7 @@ export function createWorld(seed, random) {
     state.rescueDay = 0;
     state.messages = [];
     state.floaters = [];
+    state.lastGather = '';
     state.spawnTimer = 6;
     state.boarTimer = 8;
     state.alphaSpawnedDay = 0;
@@ -476,6 +481,7 @@ export function createWorld(seed, random) {
           p.gatherProgress = 0;
           target.amount -= 1;
           const resource = NODE_DEFS[target.kind].resource;
+          state.lastGather = resource;
           if (resource === 'embercap') {
             // Eaten on the spot: a little hunger now, a little score.
             p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 12);
@@ -506,6 +512,7 @@ export function createWorld(seed, random) {
             garden.berries -= 1;
             if (garden.berries < GARDEN.maxBerries && garden.regrow <= 0) garden.regrow = GARDEN.regrowTime;
             state.inv.berry += 1;
+            state.lastGather = 'berry';
             state.gathered += 1;
             floatText(garden.x, garden.y - 22, '+1 berry', FLOAT_COLOR.berry);
             events |= EVENT_GATHER;
@@ -560,6 +567,7 @@ export function createWorld(seed, random) {
         c.hp -= damage;
         c.flash = 0.15;
         c.hpT = 0.9;
+        events |= EVENT_STRIKE;
         floatText(c.x, c.y - 34, `-${damage}`, '#ffd34d', 0.7);
         c.x += p.fx * 26;
         c.y += p.fy * 26;
