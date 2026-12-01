@@ -1,6 +1,8 @@
 # Emberfall — Survive the Wilds
 
 [![make.fun · best-survival-game-20261130-2200](https://make.fun/badge/best-survival-game-20261130-2200.svg)](https://make.fun/bounty/best-survival-game-20261130-2200?utm_source=github&utm_medium=readme&utm_campaign=best-survival-game-20261130-2200)
+[![make.fun · rank](https://make.fun/badge/best-survival-game-20261130-2200/nkjsy/emberfall/rank.svg)](https://make.fun/bounty/best-survival-game-20261130-2200?utm_source=github&utm_medium=readme&utm_campaign=best-survival-game-20261130-2200)
+[![make.fun · reward](https://make.fun/badge/best-survival-game-20261130-2200/nkjsy/emberfall/reward.svg)](https://make.fun/bounty/best-survival-game-20261130-2200?utm_source=github&utm_medium=readme&utm_campaign=best-survival-game-20261130-2200)
 
 A complete, original survival game that plays offline in a desktop browser
 from its own files. You are a lone survivor in a wild valley: gather wood,
