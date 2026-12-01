@@ -38,6 +38,26 @@ export const SPEAR = { range: 108, damage: 16 };
 export const TORCH_LIGHT = 175;
 export const PLAYER_LIGHT = 90;
 
+/** Warmth: a third survival bar. It drains at night away from firelight
+ * (slower with a torch), refills fast by a lit campfire and slowly by
+ * day. At zero the cold drains health like starving does. */
+export const WARMTH = {
+  max: 100,
+  /** Lost per second at night, away from firelight. A full night out
+   * (about 38s) drains about 134, so a wanderer freezes near dawn. */
+  nightDrain: 3.5,
+  /** Lost per second at night while carrying a lit torch. */
+  torchDrain: 1.2,
+  /** Regained per second near a lit campfire. */
+  fireRegen: 6,
+  /** Regained per second by day. */
+  dayRegen: 2,
+  /** Health lost per second while frozen (warmth 0). */
+  freezeDamage: 3,
+  /** Warn once below this warmth. */
+  warnAt: 25,
+};
+
 export const WOLF = {
   radius: 15,
   speed: 165,
@@ -47,6 +67,23 @@ export const WOLF = {
   /** Wolves will not step inside a lit campfire's ward radius. */
   fireWard: 150,
   meatDrop: 2,
+};
+
+/** The Alpha wolf: bigger, darker, faster, from day 3. One per night. */
+export const ALPHA = {
+  radius: 22,
+  hp: 90,
+  damage: 16,
+  speedBonus: 15,
+  meatDrop: 4,
+};
+
+/** Nights escalate: wolf speed rises with the day (capped), and more
+ * wolves hunt each night (capped). */
+export const NIGHT = {
+  speedPerDay: 8,
+  speedCap: 32,
+  maxWolves: 7,
 };
 
 /** Wild boars graze by day. They flee from the player, but a boar that is
@@ -94,11 +131,36 @@ export function campfireLightRadius(fuel) {
   return CAMPFIRE.lightMin + (CAMPFIRE_LIGHT - CAMPFIRE.lightMin) * (fuel / CAMPFIRE.fuelMax);
 }
 
+/** Rain: seeded storm schedule. A storm lasts RAIN.duration seconds;
+ * campfire fuel drains RAIN.fuelMultiplier times faster in the rain. */
+export const RAIN = {
+  duration: 30,
+  fuelMultiplier: 2,
+};
+
 export const CRAFT = {
   campfire: { wood: 5, stone: 3, key: '1', name: 'Campfire' },
   torch: { wood: 2, fiber: 1, key: '2', name: 'Torch' },
   wall: { wood: 4, key: '3', name: 'Wall' },
   spear: { wood: 3, stone: 2, key: '4', name: 'Spear' },
+  beacon: { wood: 10, stone: 6, fiber: 4, key: '5', name: 'Beacon' },
+  garden: { wood: 6, fiber: 4, key: '6', name: 'Garden' },
+};
+
+/** A planted garden plot: berries regrow in daylight, one at a time. */
+export const GARDEN = {
+  /** Berries a plot holds at most. */
+  maxBerries: 4,
+  /** Berries already planted when the plot is built. */
+  startBerries: 2,
+  /** Seconds of daylight to grow one berry back. */
+  regrowTime: 25,
+};
+
+/** The rescue beacon: once lit, survive until the rescue dawn to win. */
+export const BEACON = {
+  /** Light radius of a lit beacon at night. */
+  lightRadius: 320,
 };
 
 export const CAMPFIRE_LIGHT = 280;
@@ -106,7 +168,7 @@ export const EAT_BERRY = 18;
 export const EAT_MEAT = 15;
 export const EAT_MEAT_COOKED = 35;
 
-export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15 };
+export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15, perAlpha: 25, perEmbercap: 5 };
 
 export const PALETTE = {
   backdrop: '#0b0e14',

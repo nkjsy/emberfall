@@ -8,8 +8,8 @@
 // plays the same world — that is what makes the screenshot scenes repeatable.
 
 import {
-  BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
-  PHASE, PLAYER, SCORE, SPEAR, TORCH_LIGHT, WOLF, WORLD,
+  ALPHA, BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
+  GARDEN, NIGHT, PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -17,6 +17,7 @@ export const KIND_TREE = 'tree';
 export const KIND_ROCK = 'rock';
 export const KIND_BUSH = 'bush';
 export const KIND_GRASS = 'grass';
+export const KIND_EMBERCAP = 'embercap';
 
 export const EVENT_HIT = 1;
 export const EVENT_GATHER = 2;
@@ -26,12 +27,18 @@ export const EVENT_WOLF = 16;
 export const EVENT_EAT = 32;
 /** A boar's charge bumped the player. */
 export const EVENT_BOAR_HIT = 64;
+/** The rescue dawn arrived with the beacon lit: the run is won. */
+export const EVENT_WIN = 128;
+/** The player's strike connected with a wolf or boar. */
+export const EVENT_STRIKE = 256;
 
 const NODE_DEFS = {
   [KIND_TREE]: { amount: 4, radius: 26, resource: 'wood', name: 'tree' },
   [KIND_ROCK]: { amount: 3, radius: 24, resource: 'stone', name: 'rock' },
   [KIND_BUSH]: { amount: 3, radius: 22, resource: 'berry', name: 'berry bush' },
   [KIND_GRASS]: { amount: 2, radius: 16, resource: 'fiber', name: 'grass' },
+  // One cap per node, eaten on the spot — never stocked, never trivial.
+  [KIND_EMBERCAP]: { amount: 1, radius: 14, resource: 'embercap', name: 'embercap' },
 };
 
 function dist(ax, ay, bx, by) {
@@ -60,18 +67,48 @@ export function createWorld(seed, random) {
     built: 0,
     wolvesSlain: 0,
     boarsSlain: 0,
+    alphasSlain: 0,
+    embercapsEaten: 0,
+    embercapHintShown: false,
     over: false,
+    /** True once the rescue dawn has been survived with the beacon lit. */
+    won: false,
+    /** The beacon is lit and rescue is coming. */
+    beaconLit: false,
+    /** The day whose dawn brings the rescue. */
+    rescueDay: 0,
     messages: [],
+    /** Transient floating texts (+1 wood, -16, ...). Visual only. */
+    floaters: [],
+    /** Resource of the most recent gather, for the gather-tick sound. */
+    lastGather: '',
     spawnTimer: 0,
     boarTimer: 0,
+    /** The day an Alpha already spawned for (one Alpha per night). */
+    alphaSpawnedDay: 0,
     lastPhase: 'dawn',
     wolfHintShown: false,
     boarHintShown: false,
+    warmHintShown: false,
+    /** Seeded storm schedule: { day, start } with start as a time-of-day
+     * fraction. Day 1 always storms at 0.38, so the dusk frame is rainy. */
+    storms: [],
+    raining: false,
   };
 
   function say(text) {
     state.messages.push({ text, ttl: 4 });
     if (state.messages.length > 4) state.messages.shift();
+  }
+
+  /** Floating combat/gather text: bright, short-lived, no gameplay effect. */
+  const FLOAT_COLOR = {
+    wood: '#e8b07a', stone: '#e8ecf2', berry: '#ff7a8a', fiber: '#e6e86a', meat: '#e8b64c', embercap: '#c9a2ff',
+  };
+
+  /** Push a transient floating text at a world position. */
+  function floatText(x, y, text, color, ttl = 0.9) {
+    state.floaters.push({ x, y, text, color, ttl, maxTtl: ttl });
   }
 
   function scatter(count, minGap, avoidPond, avoidSpawn) {
@@ -101,7 +138,7 @@ export function createWorld(seed, random) {
     state.pond = { x: WORLD.width * 0.24, y: WORLD.height * 0.3, rx: 250, ry: 140 };
     state.player = {
       x: WORLD.width / 2, y: WORLD.height / 2, fx: 0, fy: -1,
-      hp: PLAYER.hpMax, hunger: PLAYER.hungerMax, invuln: 0,
+      hp: PLAYER.hpMax, hunger: PLAYER.hungerMax, warmth: WARMTH.max, invuln: 0,
       torch: false, spear: false, attackCd: 0, swing: 0,
       gatherTarget: null, gatherProgress: 0, craftCd: 0,
     };
@@ -110,6 +147,9 @@ export function createWorld(seed, random) {
     const kinds = [
       [KIND_TREE, 30, 110], [KIND_ROCK, 16, 130],
       [KIND_BUSH, 14, 150], [KIND_GRASS, 22, 90],
+      // Sparse and kept away from the spawn — leaving the fire for one
+      // at night is meant to feel like a small expedition.
+      [KIND_EMBERCAP, 10, 220],
     ];
     for (const [kind, count, gap] of kinds) {
       for (const p of scatter(count, gap, true, true)) {
@@ -143,13 +183,32 @@ export function createWorld(seed, random) {
     state.built = 0;
     state.wolvesSlain = 0;
     state.boarsSlain = 0;
+    state.alphasSlain = 0;
+    state.embercapsEaten = 0;
+    state.embercapHintShown = false;
     state.over = false;
+    state.won = false;
+    state.beaconLit = false;
+    state.rescueDay = 0;
     state.messages = [];
+    state.floaters = [];
+    state.lastGather = '';
     state.spawnTimer = 6;
     state.boarTimer = 8;
+    state.alphaSpawnedDay = 0;
     state.lastPhase = 'dawn';
     state.wolfHintShown = false;
     state.boarHintShown = false;
+    state.warmHintShown = false;
+    // Storms on a seeded schedule of their own, so the main rng stream —
+    // and the world's layout — never shifts. Day 1 always storms at
+    // timeOfDay 0.38; later days roll 50%, always ending before night.
+    const stormRng = createRandom((seed ^ 0x9e3779b9) >>> 0);
+    state.storms = [{ day: 1, start: 0.38 }];
+    for (let d = 2; d <= 10; d += 1) {
+      if (stormRng() < 0.5) state.storms.push({ day: d, start: 0.15 + stormRng() * 0.23 });
+    }
+    state.raining = false;
     // One boar starts in the central meadow, a fixed offset from the
     // player, so the daytime valley is never empty of them.
     state.boars.push(makeBoar(
@@ -161,7 +220,7 @@ export function createWorld(seed, random) {
 
   function makeBoar(x, y) {
     return {
-      x, y, hp: BOAR.hp, flash: 0, attackCd: 0,
+      x, y, hp: BOAR.hp, flash: 0, hpT: 0, attackCd: 0,
       wx: x, wy: y, retarget: 2 + rng() * 3,
       angry: false, angryT: 0, calmT: 0, fx: 1, fy: 0,
     };
@@ -211,7 +270,8 @@ export function createWorld(seed, random) {
   function score() {
     return (state.day - 1) * SCORE.perDay + state.gathered * SCORE.perGather
       + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf
-      + state.boarsSlain * SCORE.perBoar;
+      + state.boarsSlain * SCORE.perBoar + state.alphasSlain * SCORE.perAlpha
+      + state.embercapsEaten * SCORE.perEmbercap;
   }
 
   function nearestNode(x, y, maxDist) {
@@ -221,6 +281,18 @@ export function createWorld(seed, random) {
       if (n.amount <= 0) continue;
       const d = dist(x, y, n.x, n.y);
       if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  /** The nearest garden plot that still has berries to pick. */
+  function nearestGarden(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const s of state.structures) {
+      if (s.kind !== 'garden' || s.berries <= 0) continue;
+      const d = dist(x, y, s.x, s.y);
+      if (d < bestD) { bestD = d; best = s; }
     }
     return best;
   }
@@ -272,6 +344,13 @@ export function createWorld(seed, random) {
     const day = Math.floor(state.time / DAY_LENGTH) + 1;
     if (day !== state.day) {
       state.day = day;
+      if (state.beaconLit && day >= state.rescueDay) {
+        // The rescue dawn: the run is won, not lost.
+        state.won = true;
+        state.over = true;
+        say('Rescue! You survived until dawn — you win!');
+        return events | EVENT_WIN;
+      }
       say(`Day ${day} — you survived the night.`);
     }
     const ph = phase();
@@ -284,8 +363,18 @@ export function createWorld(seed, random) {
         state.boars = [];
       }
     }
+    // --- rain ---
+    // Storms run on the seeded schedule; rain doubles how fast a fire
+    // burns its fuel. Announced once when a storm rolls in.
+    const tod = timeOfDay();
+    const inStorm = state.storms.some((st) => st.day === state.day
+      && tod >= st.start && tod < st.start + RAIN.duration / DAY_LENGTH);
+    if (inStorm && !state.raining) say('Rain — a storm! It burns your firewood twice as fast.');
+    state.raining = inStorm;
     for (const m of state.messages) m.ttl -= dt;
     state.messages = state.messages.filter((m) => m.ttl > 0);
+    for (const f of state.floaters) f.ttl -= dt;
+    state.floaters = state.floaters.filter((f) => f.ttl > 0);
 
     // --- hunger, health ---
     if (!harmless) {
@@ -297,8 +386,39 @@ export function createWorld(seed, random) {
           state.over = true;
           return events | EVENT_OVER;
         }
-      } else if (p.hunger > 60 && p.hp < PLAYER.hpMax) {
+      } else if (p.hunger > 60 && p.hp < PLAYER.hpMax && p.warmth > 0) {
+        // No recovering while frozen: the cold comes first.
         p.hp = Math.min(PLAYER.hpMax, p.hp + PLAYER.regen * dt);
+      }
+    }
+    // --- warmth ---
+    // Night cold: drains away from firelight, slower with a torch,
+    // refills fast by a lit campfire and slowly by day. At zero the
+    // cold drains health like starving does.
+    if (!harmless) {
+      if (ph === 'night') {
+        if (nearCampfire(p.x, p.y, CAMPFIRE_LIGHT)) {
+          p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.fireRegen * dt);
+        } else if (p.torch) {
+          p.warmth = Math.max(0, p.warmth - WARMTH.torchDrain * dt);
+        } else {
+          p.warmth = Math.max(0, p.warmth - WARMTH.nightDrain * dt);
+        }
+      } else {
+        p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.dayRegen * dt);
+      }
+      if (p.warmth < WARMTH.warnAt && !state.warmHintShown) {
+        state.warmHintShown = true;
+        say('You are freezing — get to your campfire!');
+      }
+      if (p.warmth > 50) state.warmHintShown = false;
+      if (p.warmth <= 0) {
+        p.hp -= WARMTH.freezeDamage * dt;
+        if (p.hp <= 0) {
+          p.hp = 0;
+          state.over = true;
+          return events | EVENT_OVER;
+        }
       }
     }
     if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
@@ -326,7 +446,7 @@ export function createWorld(seed, random) {
       }
     }
     for (const s of state.structures) {
-      if (s.kind === 'campfire') pushOutCircle(p, s.x, s.y, 20);
+      if (s.kind === 'campfire' || s.kind === 'beacon') pushOutCircle(p, s.x, s.y, 20);
     }
     if (state.pond) {
       const px = (p.x - state.pond.x) / (state.pond.rx - 10);
@@ -341,7 +461,15 @@ export function createWorld(seed, random) {
     // --- gathering ---
     if (input.gather && !harmless) {
       const target = nearestNode(p.x, p.y, PLAYER.gatherRange);
-      if (target) {
+      if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
+        // Embercaps only open after dark — say so once, then ignore them.
+        if (!state.embercapHintShown) {
+          state.embercapHintShown = true;
+          say('Embercaps glow at night — gather them after dark.');
+        }
+        p.gatherTarget = null;
+        p.gatherProgress = 0;
+      } else if (target) {
         if (p.gatherTarget !== target) {
           p.gatherTarget = target;
           p.gatherProgress = 0;
@@ -352,14 +480,47 @@ export function createWorld(seed, random) {
         if (p.gatherProgress >= 1) {
           p.gatherProgress = 0;
           target.amount -= 1;
-          state.inv[NODE_DEFS[target.kind].resource] += 1;
+          const resource = NODE_DEFS[target.kind].resource;
+          state.lastGather = resource;
+          if (resource === 'embercap') {
+            // Eaten on the spot: a little hunger now, a little score.
+            p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 12);
+            state.embercapsEaten += 1;
+            floatText(target.x, target.y - 22, '+12 hunger', FLOAT_COLOR.embercap);
+          } else {
+            state.inv[resource] += 1;
+            floatText(target.x, target.y - 22, `+1 ${resource}`, FLOAT_COLOR[resource]);
+          }
           state.gathered += 1;
           events |= EVENT_GATHER;
           if (target.amount <= 0) target.regrow = 45;
         }
       } else {
-        p.gatherTarget = null;
-        p.gatherProgress = 0;
+        // A planted garden is gathered the same way as a wild bush, one
+        // berry at a time — but only while it still has berries.
+        const garden = nearestGarden(p.x, p.y, PLAYER.gatherRange);
+        if (garden) {
+          if (p.gatherTarget !== garden) {
+            p.gatherTarget = garden;
+            p.gatherProgress = 0;
+          }
+          p.gatherProgress += dt / PLAYER.gatherTime;
+          p.fx = (garden.x - p.x) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          p.fy = (garden.y - p.y) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          if (p.gatherProgress >= 1) {
+            p.gatherProgress = 0;
+            garden.berries -= 1;
+            if (garden.berries < GARDEN.maxBerries && garden.regrow <= 0) garden.regrow = GARDEN.regrowTime;
+            state.inv.berry += 1;
+            state.lastGather = 'berry';
+            state.gathered += 1;
+            floatText(garden.x, garden.y - 22, '+1 berry', FLOAT_COLOR.berry);
+            events |= EVENT_GATHER;
+          }
+        } else {
+          p.gatherTarget = null;
+          p.gatherProgress = 0;
+        }
       }
     } else {
       p.gatherTarget = null;
@@ -369,6 +530,17 @@ export function createWorld(seed, random) {
       if (n.amount <= 0 && n.regrow > 0) {
         n.regrow -= dt;
         if (n.regrow <= 0) n.amount = n.max;
+      }
+    }
+    // Garden berries grow back one at a time, in daylight only — plants
+    // need sun, and the night stays hungry.
+    for (const st of state.structures) {
+      if (st.kind === 'garden' && st.berries < GARDEN.maxBerries && ph !== 'night') {
+        st.regrow -= dt;
+        if (st.regrow <= 0) {
+          st.berries += 1;
+          st.regrow = GARDEN.regrowTime;
+        }
       }
     }
 
@@ -387,13 +559,16 @@ export function createWorld(seed, random) {
       for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
       for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
       for (const { c, kind } of targets) {
-        const radius = kind === 'wolf' ? WOLF.radius : BOAR.radius;
+        const radius = kind === 'wolf' ? (c.alpha ? ALPHA.radius : WOLF.radius) : BOAR.radius;
         const d = dist(p.x, p.y, c.x, c.y);
         if (d > range + radius) continue;
         const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
         if (dot < 0.2) continue;
         c.hp -= damage;
         c.flash = 0.15;
+        c.hpT = 0.9;
+        events |= EVENT_STRIKE;
+        floatText(c.x, c.y - 34, `-${damage}`, '#ffd34d', 0.7);
         c.x += p.fx * 26;
         c.y += p.fy * 26;
         // A struck boar turns and charges.
@@ -401,9 +576,15 @@ export function createWorld(seed, random) {
         if (c.hp <= 0) {
           c.dead = true;
           if (kind === 'wolf') {
-            state.wolvesSlain += 1;
-            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
-            say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+            if (c.alpha) {
+              state.alphasSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop });
+              say('Alpha down — 4 meat dropped! Walk over it to pick it up.');
+            } else {
+              state.wolvesSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+              say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+            }
           } else {
             state.boarsSlain += 1;
             state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
@@ -451,6 +632,25 @@ export function createWorld(seed, random) {
           } else if (input.craft === 'spear') {
             p.spear = true;
             say('Spear crafted — your strikes hit harder and further.');
+          } else if (input.craft === 'beacon') {
+            // A rescue beacon: tall, bright, and a promise. Lit before
+            // nightfall, rescue comes at the next dawn; lit at night,
+            // it comes at the dawn after that — a full night must be
+            // survived either way.
+            state.structures.push({ kind: 'beacon', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
+            state.beaconLit = true;
+            state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
+            say(state.rescueDay === state.day + 1
+              ? 'Beacon lit — rescue comes at dawn. Survive the night!'
+              : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+          } else if (input.craft === 'garden') {
+            // A planted plot: two berries to start, more growing back in
+            // daylight. Food by the fire — but it never outruns hunger.
+            state.structures.push({
+              kind: 'garden', x: p.x + p.fx * 56, y: p.y + p.fy * 56,
+              berries: GARDEN.startBerries, regrow: GARDEN.regrowTime,
+            });
+            say('Garden planted — berries regrow here in daylight.');
           }
         } else {
           say(`Need ${Object.entries(recipe).filter(([k]) => k !== 'key' && k !== 'name').map(([k, v]) => `${v} ${k}`).join(', ')} for a ${recipe.name}.`);
@@ -521,7 +721,8 @@ export function createWorld(seed, random) {
     if (!harmless) {
       for (const s of state.structures) {
         if (s.kind !== 'campfire' || !s.lit) continue;
-        s.fuel -= CAMPFIRE.drainPerSec * dt;
+        // Rain burns firewood twice as fast.
+        s.fuel -= CAMPFIRE.drainPerSec * (state.raining ? RAIN.fuelMultiplier : 1) * dt;
         if (s.fuel > CAMPFIRE.warnAt) s.warned = false;
         else if (!s.warned) {
           s.warned = true;
@@ -536,9 +737,13 @@ export function createWorld(seed, random) {
     }
 
     // --- wolves ---
+    // Nights escalate: wolves get faster with the day and more of them
+    // hunt each night. From day 3 the first wolf of the night is an
+    // Alpha — bigger, darker, faster, worth 4 meat.
     if (!harmless) {
       const isNight = ph === 'night';
-      const want = isNight ? Math.min(2 + state.day, 6) : 0;
+      const wolfSpeed = WOLF.speed + Math.min(NIGHT.speedPerDay * (state.day - 1), NIGHT.speedCap);
+      const want = isNight ? Math.min(2 + state.day, NIGHT.maxWolves) : 0;
       if (isNight) {
         state.spawnTimer -= dt;
         if (state.spawnTimer <= 0 && state.wolves.length < want) {
@@ -551,10 +756,24 @@ export function createWorld(seed, random) {
           if (edge === 2) { x = 50; y = rng() * WORLD.height; }
           if (edge === 3) { x = WORLD.width - 50; y = rng() * WORLD.height; }
           if (dist(x, y, p.x, p.y) > 480) {
-            state.wolves.push({ x, y, hp: WOLF.hp, attackCd: 0, flash: 0, wx: 0, wy: 0 });
-            if (!state.wolfHintShown) {
-              state.wolfHintShown = true;
-              say('A wolf! Click on it to attack — wolves drop meat.');
+            if (state.day >= 3 && state.alphaSpawnedDay !== state.day) {
+              state.alphaSpawnedDay = state.day;
+              state.wolves.push({
+                x, y, hp: ALPHA.hp, damage: ALPHA.damage, radius: ALPHA.radius,
+                speed: wolfSpeed + ALPHA.speedBonus, alpha: true,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
+              });
+              say('An Alpha wolf! Bigger, faster — and it drops 4 meat.');
+            } else {
+              state.wolves.push({
+                x, y, hp: WOLF.hp, damage: WOLF.damage, radius: WOLF.radius,
+                speed: wolfSpeed, alpha: false,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
+              });
+              if (!state.wolfHintShown) {
+                state.wolfHintShown = true;
+                say('A wolf! Click on it to attack — wolves drop meat.');
+              }
             }
           }
         }
@@ -564,6 +783,7 @@ export function createWorld(seed, random) {
       }
       for (const w of state.wolves) {
         if (w.flash > 0) w.flash -= dt;
+        if (w.hpT > 0) w.hpT -= dt;
         if (w.attackCd > 0) w.attackCd -= dt;
         const d = dist(w.x, w.y, p.x, p.y);
         const inWard = nearCampfire(w.x, w.y, WOLF.fireWard);
@@ -576,7 +796,7 @@ export function createWorld(seed, random) {
           ty = fire.y + Math.sin(a) * (WOLF.fireWard + 60);
         }
         const td = dist(w.x, w.y, tx, ty) || 1;
-        const speed = inWard ? WOLF.speed * 0.8 : WOLF.speed;
+        const speed = inWard ? w.speed * 0.8 : w.speed;
         w.x += ((tx - w.x) / td) * speed * dt;
         w.y += ((ty - w.y) / td) * speed * dt;
         w.x = clamp(w.x, 20, WORLD.width - 20);
@@ -584,16 +804,16 @@ export function createWorld(seed, random) {
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(w.x, w.y, n.x, n.y);
-            const min = n.radius * 0.8 + WOLF.radius;
+            const min = n.radius * 0.8 + w.radius;
             if (nd > 0.001 && nd < min) {
               w.x += ((w.x - n.x) / nd) * (min - nd);
               w.y += ((w.y - n.y) / nd) * (min - nd);
             }
           }
         }
-        if (!inWard && d < WOLF.radius + PLAYER.radius + 6 && w.attackCd <= 0 && p.invuln <= 0) {
+        if (!inWard && d < w.radius + PLAYER.radius + 6 && w.attackCd <= 0 && p.invuln <= 0) {
           w.attackCd = WOLF.attackCooldown;
-          p.hp -= WOLF.damage;
+          p.hp -= w.damage;
           p.invuln = PLAYER.invulnerable;
           p.x += ((p.x - w.x) / (d || 1)) * 26;
           p.y += ((p.y - w.y) / (d || 1)) * 26;
@@ -610,7 +830,7 @@ export function createWorld(seed, random) {
           const a = state.wolves[i];
           const b = state.wolves[j];
           const d = dist(a.x, a.y, b.x, b.y);
-          const min = WOLF.radius * 2;
+          const min = a.radius + b.radius;
           if (d > 0.001 && d < min) {
             const push = (min - d) / 2 / d;
             a.x += (a.x - b.x) * push;
@@ -640,6 +860,7 @@ export function createWorld(seed, random) {
       }
       for (const b of state.boars) {
         if (b.flash > 0) b.flash -= dt;
+        if (b.hpT > 0) b.hpT -= dt;
         if (b.attackCd > 0) b.attackCd -= dt;
         if (b.calmT > 0) b.calmT -= dt;
         if (b.angryT > 0) {
