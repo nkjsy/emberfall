@@ -654,13 +654,18 @@ export function createWorld(seed, random) {
             // A rescue beacon: tall, bright, and a promise. Lit before
             // nightfall, rescue comes at the next dawn; lit at night,
             // it comes at the dawn after that — a full night must be
-            // survived either way.
+            // survived either way. The first beacon starts the rescue
+            // clock; a second one must not push the rescue back a day.
             state.structures.push({ kind: 'beacon', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
-            state.beaconLit = true;
-            state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
-            say(state.rescueDay === state.day + 1
-              ? 'Beacon lit — rescue comes at dawn. Survive the night!'
-              : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+            if (!state.beaconLit) {
+              state.beaconLit = true;
+              state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
+              say(state.rescueDay === state.day + 1
+                ? 'Beacon lit — rescue comes at dawn. Survive the night!'
+                : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+            } else {
+              say('Another beacon — rescue is already coming. Hold out!');
+            }
           } else if (input.craft === 'garden') {
             // A planted plot: two berries to start, more growing back in
             // daylight. Food by the fire — but it never outruns hunger.
