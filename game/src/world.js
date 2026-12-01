@@ -274,11 +274,12 @@ export function createWorld(seed, random) {
       + state.embercapsEaten * SCORE.perEmbercap;
   }
 
-  function nearestNode(x, y, maxDist) {
+  function nearestNode(x, y, maxDist, accept = null) {
     let best = null;
     let bestD = maxDist;
     for (const n of state.nodes) {
       if (n.amount <= 0) continue;
+      if (accept && !accept(n)) continue;
       const d = dist(x, y, n.x, n.y);
       if (d < bestD) { bestD = d; best = n; }
     }
@@ -460,7 +461,12 @@ export function createWorld(seed, random) {
 
     // --- gathering ---
     if (input.gather && !harmless) {
-      const target = nearestNode(p.x, p.y, PLAYER.gatherRange);
+      // At night a glowing cap in range is what the player is out for:
+      // it is tiny, and the nearest-node rule would hand E to a nearer
+      // bush instead, so a cap wins the gather at night.
+      let target = null;
+      if (phase() === 'night') target = nearestNode(p.x, p.y, PLAYER.gatherRange, (n) => n.kind === KIND_EMBERCAP);
+      if (!target) target = nearestNode(p.x, p.y, PLAYER.gatherRange);
       if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
         // Embercaps only open after dark — say so once, then ignore them.
         if (!state.embercapHintShown) {
