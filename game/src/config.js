@@ -143,6 +143,13 @@ export const CRAFT = {
   torch: { wood: 2, fiber: 1, key: '2', name: 'Torch' },
   wall: { wood: 4, key: '3', name: 'Wall' },
   spear: { wood: 3, stone: 2, key: '4', name: 'Spear' },
+  beacon: { wood: 10, stone: 6, fiber: 4, key: '5', name: 'Beacon' },
+};
+
+/** The rescue beacon: once lit, survive until the rescue dawn to win. */
+export const BEACON = {
+  /** Light radius of a lit beacon at night. */
+  lightRadius: 320,
 };
 
 export const CAMPFIRE_LIGHT = 280;

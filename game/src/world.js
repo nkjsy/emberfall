@@ -26,6 +26,8 @@ export const EVENT_WOLF = 16;
 export const EVENT_EAT = 32;
 /** A boar's charge bumped the player. */
 export const EVENT_BOAR_HIT = 64;
+/** The rescue dawn arrived with the beacon lit: the run is won. */
+export const EVENT_WIN = 128;
 
 const NODE_DEFS = {
   [KIND_TREE]: { amount: 4, radius: 26, resource: 'wood', name: 'tree' },
@@ -62,6 +64,12 @@ export function createWorld(seed, random) {
     boarsSlain: 0,
     alphasSlain: 0,
     over: false,
+    /** True once the rescue dawn has been survived with the beacon lit. */
+    won: false,
+    /** The beacon is lit and rescue is coming. */
+    beaconLit: false,
+    /** The day whose dawn brings the rescue. */
+    rescueDay: 0,
     messages: [],
     spawnTimer: 0,
     boarTimer: 0,
@@ -153,6 +161,9 @@ export function createWorld(seed, random) {
     state.boarsSlain = 0;
     state.alphasSlain = 0;
     state.over = false;
+    state.won = false;
+    state.beaconLit = false;
+    state.rescueDay = 0;
     state.messages = [];
     state.spawnTimer = 6;
     state.boarTimer = 8;
@@ -292,6 +303,13 @@ export function createWorld(seed, random) {
     const day = Math.floor(state.time / DAY_LENGTH) + 1;
     if (day !== state.day) {
       state.day = day;
+      if (state.beaconLit && day >= state.rescueDay) {
+        // The rescue dawn: the run is won, not lost.
+        state.won = true;
+        state.over = true;
+        say('Rescue! You survived until dawn — you win!');
+        return events | EVENT_WIN;
+      }
       say(`Day ${day} — you survived the night.`);
     }
     const ph = phase();
@@ -385,7 +403,7 @@ export function createWorld(seed, random) {
       }
     }
     for (const s of state.structures) {
-      if (s.kind === 'campfire') pushOutCircle(p, s.x, s.y, 20);
+      if (s.kind === 'campfire' || s.kind === 'beacon') pushOutCircle(p, s.x, s.y, 20);
     }
     if (state.pond) {
       const px = (p.x - state.pond.x) / (state.pond.rx - 10);
@@ -516,6 +534,17 @@ export function createWorld(seed, random) {
           } else if (input.craft === 'spear') {
             p.spear = true;
             say('Spear crafted — your strikes hit harder and further.');
+          } else if (input.craft === 'beacon') {
+            // A rescue beacon: tall, bright, and a promise. Lit before
+            // nightfall, rescue comes at the next dawn; lit at night,
+            // it comes at the dawn after that — a full night must be
+            // survived either way.
+            state.structures.push({ kind: 'beacon', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
+            state.beaconLit = true;
+            state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
+            say(state.rescueDay === state.day + 1
+              ? 'Beacon lit — rescue comes at dawn. Survive the night!'
+              : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
           }
         } else {
           say(`Need ${Object.entries(recipe).filter(([k]) => k !== 'key' && k !== 'name').map(([k, v]) => `${v} ${k}`).join(', ')} for a ${recipe.name}.`);

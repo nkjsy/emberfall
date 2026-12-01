@@ -135,11 +135,15 @@ const PLAN_PLAY = [
 ];
 
 const PLAN_BUILD = [
-  { gather: { kinds: ['tree'], resource: 'wood', count: 14 } },
-  { gather: { kinds: ['rock'], resource: 'stone', count: 6 } },
+  // Two spare wood ride along: the pilot feeds the fire while it works,
+  // and the beacon must still be affordable after that.
+  { gather: { kinds: ['tree'], resource: 'wood', count: 21 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 9 } },
+  { gather: { kinds: ['grass'], resource: 'fiber', count: 4 } },
   { build: 'campfire', count: 1 },
-  { build: 'wall', count: 2 },
-  { gather: { kinds: ['bush'], resource: 'berry', count: 4 } },
+  { build: 'wall', count: 1 },
+  { build: 'beacon', count: 1 },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 2 } },
 ];
 
 // The cover frame: everything in one shot — a day-3 night, campfire and

@@ -6,13 +6,14 @@
 // campfires throw sparks. The HUD shows health and hunger, the day and time
 // dial, the inventory and what to do next — everything the judge's
 // screenshots need to read at a glance.
-import { CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WORLD, campfireLightRadius } from './config.js';
+import { BEACON, CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WORLD, campfireLightRadius } from './config.js';
 import { FONT } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
+export const SCREEN_WIN = 'win';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -192,6 +193,54 @@ export function createRenderer(canvas) {
   }
 
   function drawStructure(s, t) {
+    if (s.kind === 'beacon') {
+      // A rescue beacon: stone base, tall pole, a big flame on top and a
+      // smoke column rising — the tallest thing in the valley.
+      ctx.fillStyle = PALETTE.rockDark;
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y + 8, 26, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.rock;
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y + 4, 18, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.treeTrunk;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y + 4);
+      ctx.lineTo(s.x, s.y - 72);
+      ctx.stroke();
+      ctx.strokeStyle = PALETTE.wallDark;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 14, s.y - 56);
+      ctx.lineTo(s.x + 14, s.y - 56);
+      ctx.stroke();
+      const flick = Math.sin(t * 9) * 3 + Math.sin(t * 23) * 2;
+      ctx.fillStyle = PALETTE.fire;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 14, s.y - 70);
+      ctx.quadraticCurveTo(s.x - 8, s.y - 96 - flick, s.x, s.y - 106 - flick);
+      ctx.quadraticCurveTo(s.x + 8, s.y - 96 - flick, s.x + 14, s.y - 70);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = PALETTE.fireCore;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 7, s.y - 70);
+      ctx.quadraticCurveTo(s.x - 4, s.y - 84 - flick * 0.5, s.x, s.y - 92 - flick * 0.5);
+      ctx.quadraticCurveTo(s.x + 4, s.y - 84 - flick * 0.5, s.x + 7, s.y - 70);
+      ctx.closePath();
+      ctx.fill();
+      for (let i = 0; i < 3; i += 1) {
+        const rise = (t * 22 + i * 26) % 78;
+        const a = 0.30 * (1 - rise / 78);
+        ctx.fillStyle = `rgba(210, 210, 220, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x + Math.sin(i * 2.1 + t * 1.3) * 6, s.y - 112 - rise, 6 + rise * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    }
     if (s.kind === 'campfire') {
       ctx.fillStyle = PALETTE.rockDark;
       for (let i = 0; i < 7; i += 1) {
@@ -516,7 +565,9 @@ export function createRenderer(canvas) {
     holes.push({ x: p.x, y: p.y, r: p.torch ? TORCH_LIGHT : 95 });
     for (const s of world.state.structures) {
       // An unlit fire gives no light; a low fire gives a small pool.
+      // A lit beacon throws a wide pool of light of its own.
       if (s.kind === 'campfire' && s.lit) holes.push({ x: s.x, y: s.y, r: campfireLightRadius(s.fuel) });
+      if (s.kind === 'beacon' && s.lit) holes.push({ x: s.x, y: s.y, r: BEACON.lightRadius });
     }
     for (const h of holes) {
       const s = toScreen(h.x, h.y, camera);
@@ -712,6 +763,7 @@ export function createRenderer(canvas) {
       `[2] Torch ${CRAFT.torch.wood} wood ${CRAFT.torch.fiber} fiber`,
       `[3] Wall ${CRAFT.wall.wood} wood`,
       `[4] Spear ${CRAFT.spear.wood} wood ${CRAFT.spear.stone} stone`,
+      `[5] Beacon ${CRAFT.beacon.wood} wood ${CRAFT.beacon.stone} stone ${CRAFT.beacon.fiber} fiber`,
     ];
     text(crafts.join('   •   '), VIEW.width / 2, VIEW.height - 78, 15, PALETTE.text, 'center', 'top');
     text('WASD move  •  Click / E gather & fight  •  Q eat  •  F feed fire  •  P pause  •  M mute', VIEW.width / 2, VIEW.height - 100, 14, PALETTE.muted, 'center', 'top');
@@ -733,7 +785,11 @@ export function createRenderer(canvas) {
 
     const camp = s.structures.some((st) => st.kind === 'campfire');
     let objective = 'Gather wood and stone — press 1 to build a campfire';
-    if (world.phase() === 'night') objective = s.wolves.length > 0 ? 'Wolves! Click to fight — they drop meat. Stay by the firelight' : 'Night — stay near firelight and watch for wolves';
+    if (s.beaconLit) {
+      objective = s.rescueDay === s.day + 1
+        ? 'Rescue at dawn — survive the night!'
+        : 'Rescue at the dawn after next — hold out!';
+    } else if (world.phase() === 'night') objective = s.wolves.length > 0 ? 'Wolves! Click to fight — they drop meat. Stay by the firelight' : 'Night — stay near firelight and watch for wolves';
     else if (!camp && world.phase() === 'dusk') objective = 'Night is almost here — build your campfire now (press 1)';
     else if (camp) objective = 'Campfire lit — gather more, craft a spear (4), survive';
     text(objective, VIEW.width / 2, 84, 19, '#ffe9a8', 'center', 'top');
@@ -818,6 +874,7 @@ export function createRenderer(canvas) {
         'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night — and drop meat.',
         'Boars graze by day and drop meat too. Feed your campfire with F — wood keeps it lit.',
         'Nights get harder — from day 3 an Alpha wolf hunts.',
+        'Build a beacon (5) to call for rescue — then survive until dawn.',
         'Quiet music plays after you start — M mutes all sound.',
         best > 0 ? `Best: ${best} days survived.` : 'How many days can you survive?',
       ], 'Press Space or click to start');
@@ -832,6 +889,12 @@ export function createRenderer(canvas) {
         `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves and ${s.boarsSlain} boars.`,
         best > 0 ? `Best: ${best} days.` : '',
       ], 'Press Space or click to try again');
+    } else if (screen === SCREEN_WIN) {
+      drawPanel('Rescued!', [
+        `You survived ${s.day} day${s.day === 1 ? '' : 's'} — score ${world.score()}.`,
+        `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves and ${s.boarsSlain} boars.`,
+        best > 0 ? `Best: ${best} days.` : '',
+      ], 'Press Space or click to play again');
     }
   }
 

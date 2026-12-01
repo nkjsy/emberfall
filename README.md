@@ -31,11 +31,16 @@ survive?
 - **Eat** — Q eats a berry, then meat. Meat eaten beside a campfire counts
   as cooked and restores much more hunger.
 - **Craft** — 1 campfire (5 wood, 3 stone), 2 torch (2 wood, 1 fiber),
-  3 wall (4 wood), 4 spear (3 wood, 2 stone). Campfire light keeps wolves
+  3 wall (4 wood), 4 spear (3 wood, 2 stone), 5 beacon (10 wood, 6 stone,
+  4 fiber). Campfire light keeps wolves
   away; walls block them. At dusk and night a flame marker at the screen
   edge points back to your campfire when it is out of view.
 - **Survive** — hunger drains over time and starving drains health. Eating
   well restores health. Each dawn starts a new day — and more wolves.
+- **Signal Beacon** — build a tall beacon (key 5) from 10 wood, 6 stone
+  and 4 fiber to call for rescue. Once lit, survive until the next
+  dawn and the run ends in victory. A beacon lit at night counts the
+  dawn after next, so a full night is always survived.
 - **Alpha wolf** — nights escalate: wolves get faster and more of them
   hunt each night. From day 3, one Alpha wolf hunts per night — bigger,
   darker, faster, hits for 16, and drops 4 meat.

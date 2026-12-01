@@ -9,11 +9,11 @@
 // window.__shotReady for a screenshot.
 import { BEST_KEY, CRAFT, PLAYER, STEP, VIEW, WORLD } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_WOLF } from './world.js';
+import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_WIN, EVENT_WOLF } from './world.js';
 import { ACTION_CONFIRM, ACTION_EAT, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { createMusic } from './music.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 import { stageShot } from './shots.js';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
@@ -128,6 +128,16 @@ function runGame() {
     announce(`The wild claims you. You survived ${world.state.day} days. Score ${world.score()}.`);
   }
 
+  function endWin() {
+    screen = SCREEN_WIN;
+    musicApi.setPaused(true);
+    if (world.state.day > best) {
+      best = world.state.day;
+      saveBest(best);
+    }
+    announce(`Rescued! You survived ${world.state.day} days. Score ${world.score()}.`);
+  }
+
   function mouseWorld() {
     const m = input.mousePos();
     const rect = canvas.getBoundingClientRect();
@@ -187,7 +197,7 @@ function runGame() {
       audioApi.unlock();
       audioApi.click();
     }
-    if (screen === SCREEN_TITLE || screen === SCREEN_OVER) {
+    if (screen === SCREEN_TITLE || screen === SCREEN_OVER || screen === SCREEN_WIN) {
       if (actions & ACTION_CONFIRM) startGame();
       return;
     }
@@ -217,6 +227,7 @@ function runGame() {
     }
     if (events & EVENT_WOLF) audioApi.pickup();
     if (events & EVENT_OVER) endGame();
+    if (events & EVENT_WIN) endWin();
     // Music follows the game, never the other way round: plain values in.
     const p = world.state.player;
     musicApi.update({
@@ -256,7 +267,7 @@ function runGame() {
           screen = SCREEN_PLAY;
           musicApi.setPaused(false);
         }
-      } else if (screen === SCREEN_OVER) {
+      } else if (screen === SCREEN_OVER || screen === SCREEN_WIN) {
         if (actions & ACTION_CONFIRM) startGame();
       }
     }
