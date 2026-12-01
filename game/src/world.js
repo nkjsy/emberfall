@@ -71,6 +71,8 @@ export function createWorld(seed, random) {
     /** The day whose dawn brings the rescue. */
     rescueDay: 0,
     messages: [],
+    /** Transient floating texts (+1 wood, -16, ...). Visual only. */
+    floaters: [],
     spawnTimer: 0,
     boarTimer: 0,
     /** The day an Alpha already spawned for (one Alpha per night). */
@@ -88,6 +90,16 @@ export function createWorld(seed, random) {
   function say(text) {
     state.messages.push({ text, ttl: 4 });
     if (state.messages.length > 4) state.messages.shift();
+  }
+
+  /** Floating combat/gather text: bright, short-lived, no gameplay effect. */
+  const FLOAT_COLOR = {
+    wood: '#e8b07a', stone: '#e8ecf2', berry: '#ff7a8a', fiber: '#e6e86a', meat: '#e8b64c', embercap: '#c9a2ff',
+  };
+
+  /** Push a transient floating text at a world position. */
+  function floatText(x, y, text, color, ttl = 0.9) {
+    state.floaters.push({ x, y, text, color, ttl, maxTtl: ttl });
   }
 
   function scatter(count, minGap, avoidPond, avoidSpawn) {
@@ -165,6 +177,7 @@ export function createWorld(seed, random) {
     state.beaconLit = false;
     state.rescueDay = 0;
     state.messages = [];
+    state.floaters = [];
     state.spawnTimer = 6;
     state.boarTimer = 8;
     state.alphaSpawnedDay = 0;
@@ -192,7 +205,7 @@ export function createWorld(seed, random) {
 
   function makeBoar(x, y) {
     return {
-      x, y, hp: BOAR.hp, flash: 0, attackCd: 0,
+      x, y, hp: BOAR.hp, flash: 0, hpT: 0, attackCd: 0,
       wx: x, wy: y, retarget: 2 + rng() * 3,
       angry: false, angryT: 0, calmT: 0, fx: 1, fy: 0,
     };
@@ -332,6 +345,8 @@ export function createWorld(seed, random) {
     state.raining = inStorm;
     for (const m of state.messages) m.ttl -= dt;
     state.messages = state.messages.filter((m) => m.ttl > 0);
+    for (const f of state.floaters) f.ttl -= dt;
+    state.floaters = state.floaters.filter((f) => f.ttl > 0);
 
     // --- hunger, health ---
     if (!harmless) {
@@ -429,8 +444,10 @@ export function createWorld(seed, random) {
         if (p.gatherProgress >= 1) {
           p.gatherProgress = 0;
           target.amount -= 1;
-          state.inv[NODE_DEFS[target.kind].resource] += 1;
+          const resource = NODE_DEFS[target.kind].resource;
+          state.inv[resource] += 1;
           state.gathered += 1;
+          floatText(target.x, target.y - 22, `+1 ${resource}`, FLOAT_COLOR[resource]);
           events |= EVENT_GATHER;
           if (target.amount <= 0) target.regrow = 45;
         }
@@ -471,6 +488,8 @@ export function createWorld(seed, random) {
         if (dot < 0.2) continue;
         c.hp -= damage;
         c.flash = 0.15;
+        c.hpT = 0.9;
+        floatText(c.x, c.y - 34, `-${damage}`, '#ffd34d', 0.7);
         c.x += p.fx * 26;
         c.y += p.fy * 26;
         // A struck boar turns and charges.
@@ -655,14 +674,14 @@ export function createWorld(seed, random) {
               state.wolves.push({
                 x, y, hp: ALPHA.hp, damage: ALPHA.damage, radius: ALPHA.radius,
                 speed: wolfSpeed + ALPHA.speedBonus, alpha: true,
-                attackCd: 0, flash: 0, wx: 0, wy: 0,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
               });
               say('An Alpha wolf! Bigger, faster — and it drops 4 meat.');
             } else {
               state.wolves.push({
                 x, y, hp: WOLF.hp, damage: WOLF.damage, radius: WOLF.radius,
                 speed: wolfSpeed, alpha: false,
-                attackCd: 0, flash: 0, wx: 0, wy: 0,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
               });
               if (!state.wolfHintShown) {
                 state.wolfHintShown = true;
@@ -677,6 +696,7 @@ export function createWorld(seed, random) {
       }
       for (const w of state.wolves) {
         if (w.flash > 0) w.flash -= dt;
+        if (w.hpT > 0) w.hpT -= dt;
         if (w.attackCd > 0) w.attackCd -= dt;
         const d = dist(w.x, w.y, p.x, p.y);
         const inWard = nearCampfire(w.x, w.y, WOLF.fireWard);
@@ -753,6 +773,7 @@ export function createWorld(seed, random) {
       }
       for (const b of state.boars) {
         if (b.flash > 0) b.flash -= dt;
+        if (b.hpT > 0) b.hpT -= dt;
         if (b.attackCd > 0) b.attackCd -= dt;
         if (b.calmT > 0) b.calmT -= dt;
         if (b.angryT > 0) {

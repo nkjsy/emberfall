@@ -16,7 +16,9 @@ survive?
   grass gives fiber.
 - **Fight** — click toward a wolf or boar (or press Space) to strike. A
   spear hits harder and further. Wolves drop 2 meat, boars drop 3 — walk
-  over the glowing drop to pick it up.
+  over the glowing drop to pick it up. Every hit floats a damage number
+  and shows a short health bar over the creature; every gather floats
+  "+1 wood" (and so on) up from the node.
 - **Boar** — wild boars graze by day. They flee when you get close, and
   you are faster, so you can catch one — but a boar that is struck or
   cornered charges and bumps you for 6 damage. Boars bed down at night,

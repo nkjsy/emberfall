@@ -6,7 +6,7 @@
 // campfires throw sparks. The HUD shows health and hunger, the day and time
 // dial, the inventory and what to do next — everything the judge's
 // screenshots need to read at a glance.
-import { BEACON, CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WORLD, campfireLightRadius } from './config.js';
+import { ALPHA, BEACON, BOAR, CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WOLF, WORLD, campfireLightRadius } from './config.js';
 import { FONT } from './config.js';
 
 export const SCREEN_TITLE = 'title';
@@ -335,6 +335,29 @@ export function createRenderer(canvas) {
       ctx.fill();
     }
     ctx.restore();
+    drawFoeBar(w, w.alpha ? 60 : 44, w.alpha ? -36 : -30, w.alpha ? ALPHA.hp : WOLF.hp);
+  }
+
+  /** Floating pickup and damage text: bright, outlined, rising and
+   * fading over its short life. Drawn in screen space so it stays
+   * readable at any camera zoom. Pure function of state and clock. */
+  function drawFloaters(world, camera, t) {
+    for (const f of world.state.floaters) {
+      const s = toScreen(f.x, f.y, camera);
+      if (s.x < -60 || s.x > canvas.width + 60 || s.y < -60 || s.y > canvas.height + 60) continue;
+      const life = f.ttl / f.maxTtl;
+      const rise = (1 - life) * 26 * view.scale;
+      ctx.globalAlpha = Math.min(1, life * 1.5);
+      ctx.font = `bold ${Math.round(19 * view.scale)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.lineWidth = 4 * view.scale;
+      ctx.strokeStyle = 'rgba(10, 12, 18, 0.9)';
+      ctx.strokeText(f.text, s.x, s.y - rise);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, s.x, s.y - rise);
+      ctx.globalAlpha = 1;
+    }
   }
 
   /** A wild boar: bigger and browner than a wolf, with a bristly back,
@@ -398,6 +421,21 @@ export function createRenderer(canvas) {
     ctx.quadraticCurveTo(-32, -4, -30, -10);
     ctx.stroke();
     ctx.restore();
+    drawFoeBar(b, 52, -32, BOAR.hp);
+  }
+
+  /** A short health bar over a wounded creature, shown briefly after it
+   * takes a hit. The bar is wide and high-contrast so it still reads
+   * when the screenshot is shrunk to a contact sheet. */
+  function drawFoeBar(c, width, yOff, maxHp) {
+    if (!(c.hpT > 0) || c.hp >= maxHp) return;
+    const frac = Math.max(0, c.hp / maxHp);
+    const x = c.x - width / 2;
+    const y = c.y + yOff;
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.85)';
+    ctx.fillRect(x - 1, y - 1, width + 2, 8);
+    ctx.fillStyle = frac > 0.5 ? '#7ed957' : (frac > 0.25 ? '#ffc94d' : '#ff5a5a');
+    ctx.fillRect(x, y, width * frac, 6);
   }
 
   function drawPlayer(p, t) {
@@ -858,6 +896,7 @@ export function createRenderer(canvas) {
     drawLighting(world, camera);
     drawRain(world, t);
     drawPickupBeacons(world, camera, t);
+    drawFloaters(world, camera, t);
     if (screen === SCREEN_PLAY) drawCampfireMarker(world, camera, t);
     const ph = world.phase();
     if (ph === 'dusk' || ph === 'dawn') {
