@@ -144,6 +144,17 @@ export const CRAFT = {
   wall: { wood: 4, key: '3', name: 'Wall' },
   spear: { wood: 3, stone: 2, key: '4', name: 'Spear' },
   beacon: { wood: 10, stone: 6, fiber: 4, key: '5', name: 'Beacon' },
+  garden: { wood: 6, fiber: 4, key: '6', name: 'Garden' },
+};
+
+/** A planted garden plot: berries regrow in daylight, one at a time. */
+export const GARDEN = {
+  /** Berries a plot holds at most. */
+  maxBerries: 4,
+  /** Berries already planted when the plot is built. */
+  startBerries: 2,
+  /** Seconds of daylight to grow one berry back. */
+  regrowTime: 25,
 };
 
 /** The rescue beacon: once lit, survive until the rescue dawn to win. */

@@ -137,12 +137,13 @@ const PLAN_PLAY = [
 const PLAN_BUILD = [
   // Two spare wood ride along: the pilot feeds the fire while it works,
   // and the beacon must still be affordable after that.
-  { gather: { kinds: ['tree'], resource: 'wood', count: 21 } },
+  { gather: { kinds: ['tree'], resource: 'wood', count: 27 } },
   { gather: { kinds: ['rock'], resource: 'stone', count: 9 } },
-  { gather: { kinds: ['grass'], resource: 'fiber', count: 4 } },
+  { gather: { kinds: ['grass'], resource: 'fiber', count: 8 } },
   { build: 'campfire', count: 1 },
   { build: 'wall', count: 1 },
   { build: 'beacon', count: 1 },
+  { build: 'garden', count: 1 },
   { gather: { kinds: ['bush'], resource: 'berry', count: 2 } },
 ];
 
@@ -182,10 +183,12 @@ export function stageShot(name, world) {
     return { screen: SCREEN_PLAY };
   }
   if (name === 'build') {
+    // Play until the base is built, or late dusk if the bigger plan
+    // runs long — still in the rain, still dusk.
     for (let i = 0; i < 115 / SAMPLE_STEP; i += 1) {
       world.step(SAMPLE_STEP, autopilot(world, PLAN_BUILD, cursor), false);
       if (world.state.over) break;
-      if (world.timeOfDay() >= 0.5) break;
+      if (world.timeOfDay() >= 0.55) break;
     }
     return { screen: SCREEN_PLAY };
   }

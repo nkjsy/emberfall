@@ -6,7 +6,7 @@
 // campfires throw sparks. The HUD shows health and hunger, the day and time
 // dial, the inventory and what to do next — everything the judge's
 // screenshots need to read at a glance.
-import { ALPHA, BEACON, BOAR, CRAFT, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WOLF, WORLD, campfireLightRadius } from './config.js';
+import { ALPHA, BEACON, BOAR, CRAFT, GARDEN, PALETTE, PLAYER, TORCH_LIGHT, VIEW, WOLF, WORLD, campfireLightRadius } from './config.js';
 import { FONT } from './config.js';
 
 export const SCREEN_TITLE = 'title';
@@ -225,6 +225,38 @@ export function createRenderer(canvas) {
   }
 
   function drawStructure(s, t) {
+    if (s.kind === 'garden') {
+      // A fenced plot: dark soil, berry rows, a low fence. One red dot
+      // per berry on the plot, and a small green bar while the next
+      // berry grows back.
+      ctx.fillStyle = '#4a3626';
+      ctx.fillRect(s.x - 26, s.y - 16, 52, 32);
+      ctx.fillStyle = '#5d4630';
+      ctx.fillRect(s.x - 22, s.y - 12, 44, 24);
+      for (let i = 0; i < s.berries; i += 1) {
+        const bx = s.x - 15 + (i % 2) * 30;
+        const by = s.y - 6 + Math.floor(i / 2) * 12;
+        ctx.fillStyle = '#3f7a3a';
+        ctx.beginPath();
+        ctx.arc(bx, by, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.berry;
+        ctx.beginPath();
+        ctx.arc(bx, by - 2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = PALETTE.treeTrunk;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(s.x - 28, s.y - 18, 56, 36);
+      if (s.berries < GARDEN.maxBerries) {
+        const frac = 1 - Math.max(0, s.regrow) / GARDEN.regrowTime;
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillRect(s.x - 18, s.y - 28, 36, 5);
+        ctx.fillStyle = '#7ed957';
+        ctx.fillRect(s.x - 18, s.y - 28, 36 * frac, 5);
+      }
+      return;
+    }
     if (s.kind === 'beacon') {
       // A rescue beacon: stone base, tall pole, a big flame on top and a
       // smoke column rising — the tallest thing in the valley.
@@ -834,8 +866,9 @@ export function createRenderer(canvas) {
       `[3] Wall ${CRAFT.wall.wood} wood`,
       `[4] Spear ${CRAFT.spear.wood} wood ${CRAFT.spear.stone} stone`,
       `[5] Beacon ${CRAFT.beacon.wood} wood ${CRAFT.beacon.stone} stone ${CRAFT.beacon.fiber} fiber`,
+      `[6] Garden ${CRAFT.garden.wood} wood ${CRAFT.garden.fiber} fiber`,
     ];
-    text(crafts.join('   •   '), VIEW.width / 2, VIEW.height - 78, 15, PALETTE.text, 'center', 'top');
+    text(crafts.join('   •   '), VIEW.width / 2, VIEW.height - 78, 13, PALETTE.text, 'center', 'top');
     text('WASD move  •  Click / E gather & fight  •  Q eat  •  F feed fire  •  P pause  •  M mute', VIEW.width / 2, VIEW.height - 100, 14, PALETTE.muted, 'center', 'top');
 
     // Near a campfire, the fuel is part of the job: feed it or lose it.

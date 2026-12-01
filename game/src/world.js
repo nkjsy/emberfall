@@ -9,7 +9,7 @@
 
 import {
   ALPHA, BOAR, CAMPFIRE, CAMPFIRE_LIGHT, CRAFT, DAY_LENGTH, EAT_BERRY, EAT_MEAT, EAT_MEAT_COOKED,
-  NIGHT, PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
+  GARDEN, NIGHT, PHASE, PLAYER, RAIN, SCORE, SPEAR, TORCH_LIGHT, WARMTH, WOLF, WORLD,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -280,6 +280,18 @@ export function createWorld(seed, random) {
     return best;
   }
 
+  /** The nearest garden plot that still has berries to pick. */
+  function nearestGarden(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const s of state.structures) {
+      if (s.kind !== 'garden' || s.berries <= 0) continue;
+      const d = dist(x, y, s.x, s.y);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
   function nearestWolf(x, y, maxDist) {
     let best = null;
     let bestD = maxDist;
@@ -478,8 +490,30 @@ export function createWorld(seed, random) {
           if (target.amount <= 0) target.regrow = 45;
         }
       } else {
-        p.gatherTarget = null;
-        p.gatherProgress = 0;
+        // A planted garden is gathered the same way as a wild bush, one
+        // berry at a time — but only while it still has berries.
+        const garden = nearestGarden(p.x, p.y, PLAYER.gatherRange);
+        if (garden) {
+          if (p.gatherTarget !== garden) {
+            p.gatherTarget = garden;
+            p.gatherProgress = 0;
+          }
+          p.gatherProgress += dt / PLAYER.gatherTime;
+          p.fx = (garden.x - p.x) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          p.fy = (garden.y - p.y) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          if (p.gatherProgress >= 1) {
+            p.gatherProgress = 0;
+            garden.berries -= 1;
+            if (garden.berries < GARDEN.maxBerries && garden.regrow <= 0) garden.regrow = GARDEN.regrowTime;
+            state.inv.berry += 1;
+            state.gathered += 1;
+            floatText(garden.x, garden.y - 22, '+1 berry', FLOAT_COLOR.berry);
+            events |= EVENT_GATHER;
+          }
+        } else {
+          p.gatherTarget = null;
+          p.gatherProgress = 0;
+        }
       }
     } else {
       p.gatherTarget = null;
@@ -489,6 +523,17 @@ export function createWorld(seed, random) {
       if (n.amount <= 0 && n.regrow > 0) {
         n.regrow -= dt;
         if (n.regrow <= 0) n.amount = n.max;
+      }
+    }
+    // Garden berries grow back one at a time, in daylight only — plants
+    // need sun, and the night stays hungry.
+    for (const st of state.structures) {
+      if (st.kind === 'garden' && st.berries < GARDEN.maxBerries && ph !== 'night') {
+        st.regrow -= dt;
+        if (st.regrow <= 0) {
+          st.berries += 1;
+          st.regrow = GARDEN.regrowTime;
+        }
       }
     }
 
@@ -590,6 +635,14 @@ export function createWorld(seed, random) {
             say(state.rescueDay === state.day + 1
               ? 'Beacon lit — rescue comes at dawn. Survive the night!'
               : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+          } else if (input.craft === 'garden') {
+            // A planted plot: two berries to start, more growing back in
+            // daylight. Food by the fire — but it never outruns hunger.
+            state.structures.push({
+              kind: 'garden', x: p.x + p.fx * 56, y: p.y + p.fy * 56,
+              berries: GARDEN.startBerries, regrow: GARDEN.regrowTime,
+            });
+            say('Garden planted — berries regrow here in daylight.');
           }
         } else {
           say(`Need ${Object.entries(recipe).filter(([k]) => k !== 'key' && k !== 'name').map(([k, v]) => `${v} ${k}`).join(', ')} for a ${recipe.name}.`);

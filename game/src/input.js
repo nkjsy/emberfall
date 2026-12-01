@@ -21,7 +21,7 @@ const EAT = new Set(['KeyQ']);
 const FEED = new Set(['KeyF']);
 const MUTE = new Set(['KeyM']);
 const GATHER = new Set(['KeyE']);
-const CRAFT_KEYS = { Digit1: 'campfire', Digit2: 'torch', Digit3: 'wall', Digit4: 'spear', Digit5: 'beacon' };
+const CRAFT_KEYS = { Digit1: 'campfire', Digit2: 'torch', Digit3: 'wall', Digit4: 'spear', Digit5: 'beacon', Digit6: 'garden' };
 
 export function createInput(canvas) {
   const keys = new Set();
