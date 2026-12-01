@@ -146,6 +146,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const fuelBefore = fire.fuel;
   w.step(STEP, { ...baseInput(), feed: true }, false);
   check('feeding with no wood changes nothing', Math.abs(fire.fuel - fuelBefore) < 0.05 && s.messages.some((m) => m.text.includes('Need wood')));
+  // feeding a full fire spends no wood
+  fire.fuel = CAMPFIRE.fuelMax;
+  s.inv.wood = 3;
+  w.step(STEP, { ...baseInput(), feed: true }, false);
+  check('feeding a full fire spends no wood', s.inv.wood === 3, `wood=${s.inv.wood}`);
+  check('feeding a full fire says so', s.messages.some((m) => m.text.includes('already full')));
 }
 
 // light radius scales with fuel

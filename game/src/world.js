@@ -689,7 +689,10 @@ export function createWorld(seed, random) {
         if (d < bestD) { bestD = d; fire = s; }
       }
       if (fire) {
-        if (state.inv.wood >= 1) {
+        if (fire.lit && fire.fuel >= CAMPFIRE.fuelMax) {
+          // A full fire eats the wood for nothing: say so, spend nothing.
+          say('The campfire is already full of fuel.');
+        } else if (state.inv.wood >= 1) {
           state.inv.wood -= 1;
           if (fire.lit) {
             fire.fuel = Math.min(CAMPFIRE.fuelMax, fire.fuel + CAMPFIRE.feedFuel);
