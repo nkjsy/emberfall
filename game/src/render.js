@@ -119,8 +119,16 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawNode(n, t) {
+  function drawNode(n, t, ph) {
     if (n.amount <= 0) {
+      if (n.kind === 'embercap') {
+        // A picked cap leaves only a pale stub behind.
+        ctx.globalAlpha = 0.35;
+        ctx.fillStyle = '#e8e0f2';
+        ctx.fillRect(n.x - 2, n.y - 4, 4, 6);
+        ctx.globalAlpha = 1;
+        return;
+      }
       ctx.fillStyle = PALETTE.treeTrunk;
       ctx.fillRect(n.x - 4, n.y - 6, 8, 12);
       return;
@@ -172,6 +180,30 @@ export function createRenderer(canvas) {
         ctx.arc(n.x + Math.cos(a) * 10, n.y - 6 + Math.sin(a) * 8, 4, 0, Math.PI * 2);
         ctx.fill();
       }
+    } else if (n.kind === 'embercap') {
+      // A night mushroom: a pale stem and a violet cap that glows after
+      // dark and sits dim and easy to miss by day.
+      const night = ph === 'night';
+      if (night) {
+        const glow = 0.45 + 0.20 * Math.sin(t * 3 + n.sway);
+        ctx.fillStyle = `rgba(179, 136, 255, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y - 8, 26, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = night ? 1 : 0.45;
+      ctx.fillStyle = '#e8e0f2';
+      ctx.fillRect(n.x - 2, n.y - 8, 4, 10);
+      ctx.fillStyle = '#b388ff';
+      ctx.beginPath();
+      ctx.arc(n.x, n.y - 8, 10, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#d9c2ff';
+      ctx.beginPath();
+      ctx.arc(n.x - 4, n.y - 11, 2.5, 0, Math.PI * 2);
+      ctx.arc(n.x + 4, n.y - 13, 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
     } else {
       ctx.strokeStyle = PALETTE.grassTuft;
       ctx.lineWidth = 3;
@@ -872,7 +904,7 @@ export function createRenderer(canvas) {
     ctx.setTransform(view.scale, 0, 0, view.scale, view.x - camera.x * view.scale, view.y - camera.y * view.scale);
     drawGround(s);
     const drawables = [];
-    for (const n of s.nodes) drawables.push({ y: n.y, f: () => drawNode(n, t) });
+    for (const n of s.nodes) drawables.push({ y: n.y, f: () => drawNode(n, t, world.phase()) });
     for (const st of s.structures) drawables.push({ y: st.y, f: () => drawStructure(st, t) });
     for (const pk of s.pickups) {
       drawables.push({ y: pk.y, f: () => {

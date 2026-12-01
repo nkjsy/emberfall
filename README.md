@@ -30,6 +30,10 @@ survive?
 - **Music** — a quiet procedural soundtrack starts when you start the
   game: soft chords by day, sparser low notes at night, a short motif
   when a wolf closes in. M mutes the music and the sound effects together.
+- **Embercap** — glowing violet mushrooms scattered away from the
+  campfire. They only open at night: gather one after dark and it is
+  eaten on the spot for +12 hunger and 5 score. Leaving the firelight
+  to find one is the trade — the wolves are out there too.
 - **Eat** — Q eats a berry, then meat. Meat eaten beside a campfire counts
   as cooked and restores much more hunger.
 - **Craft** — 1 campfire (5 wood, 3 stone), 2 torch (2 wood, 1 fiber),

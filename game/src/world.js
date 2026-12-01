@@ -17,6 +17,7 @@ export const KIND_TREE = 'tree';
 export const KIND_ROCK = 'rock';
 export const KIND_BUSH = 'bush';
 export const KIND_GRASS = 'grass';
+export const KIND_EMBERCAP = 'embercap';
 
 export const EVENT_HIT = 1;
 export const EVENT_GATHER = 2;
@@ -34,6 +35,8 @@ const NODE_DEFS = {
   [KIND_ROCK]: { amount: 3, radius: 24, resource: 'stone', name: 'rock' },
   [KIND_BUSH]: { amount: 3, radius: 22, resource: 'berry', name: 'berry bush' },
   [KIND_GRASS]: { amount: 2, radius: 16, resource: 'fiber', name: 'grass' },
+  // One cap per node, eaten on the spot — never stocked, never trivial.
+  [KIND_EMBERCAP]: { amount: 1, radius: 14, resource: 'embercap', name: 'embercap' },
 };
 
 function dist(ax, ay, bx, by) {
@@ -63,6 +66,8 @@ export function createWorld(seed, random) {
     wolvesSlain: 0,
     boarsSlain: 0,
     alphasSlain: 0,
+    embercapsEaten: 0,
+    embercapHintShown: false,
     over: false,
     /** True once the rescue dawn has been survived with the beacon lit. */
     won: false,
@@ -138,6 +143,9 @@ export function createWorld(seed, random) {
     const kinds = [
       [KIND_TREE, 30, 110], [KIND_ROCK, 16, 130],
       [KIND_BUSH, 14, 150], [KIND_GRASS, 22, 90],
+      // Sparse and kept away from the spawn — leaving the fire for one
+      // at night is meant to feel like a small expedition.
+      [KIND_EMBERCAP, 10, 220],
     ];
     for (const [kind, count, gap] of kinds) {
       for (const p of scatter(count, gap, true, true)) {
@@ -172,6 +180,8 @@ export function createWorld(seed, random) {
     state.wolvesSlain = 0;
     state.boarsSlain = 0;
     state.alphasSlain = 0;
+    state.embercapsEaten = 0;
+    state.embercapHintShown = false;
     state.over = false;
     state.won = false;
     state.beaconLit = false;
@@ -255,7 +265,8 @@ export function createWorld(seed, random) {
   function score() {
     return (state.day - 1) * SCORE.perDay + state.gathered * SCORE.perGather
       + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf
-      + state.boarsSlain * SCORE.perBoar + state.alphasSlain * SCORE.perAlpha;
+      + state.boarsSlain * SCORE.perBoar + state.alphasSlain * SCORE.perAlpha
+      + state.embercapsEaten * SCORE.perEmbercap;
   }
 
   function nearestNode(x, y, maxDist) {
@@ -433,7 +444,15 @@ export function createWorld(seed, random) {
     // --- gathering ---
     if (input.gather && !harmless) {
       const target = nearestNode(p.x, p.y, PLAYER.gatherRange);
-      if (target) {
+      if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
+        // Embercaps only open after dark — say so once, then ignore them.
+        if (!state.embercapHintShown) {
+          state.embercapHintShown = true;
+          say('Embercaps glow at night — gather them after dark.');
+        }
+        p.gatherTarget = null;
+        p.gatherProgress = 0;
+      } else if (target) {
         if (p.gatherTarget !== target) {
           p.gatherTarget = target;
           p.gatherProgress = 0;
@@ -445,9 +464,16 @@ export function createWorld(seed, random) {
           p.gatherProgress = 0;
           target.amount -= 1;
           const resource = NODE_DEFS[target.kind].resource;
-          state.inv[resource] += 1;
+          if (resource === 'embercap') {
+            // Eaten on the spot: a little hunger now, a little score.
+            p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 12);
+            state.embercapsEaten += 1;
+            floatText(target.x, target.y - 22, '+12 hunger', FLOAT_COLOR.embercap);
+          } else {
+            state.inv[resource] += 1;
+            floatText(target.x, target.y - 22, `+1 ${resource}`, FLOAT_COLOR[resource]);
+          }
           state.gathered += 1;
-          floatText(target.x, target.y - 22, `+1 ${resource}`, FLOAT_COLOR[resource]);
           events |= EVENT_GATHER;
           if (target.amount <= 0) target.regrow = 45;
         }

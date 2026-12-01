@@ -157,7 +157,7 @@ export const EAT_BERRY = 18;
 export const EAT_MEAT = 15;
 export const EAT_MEAT_COOKED = 35;
 
-export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15, perAlpha: 25 };
+export const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15, perAlpha: 25, perEmbercap: 5 };
 
 export const PALETTE = {
   backdrop: '#0b0e14',
