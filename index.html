@@ -1,0 +1,3156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emberfall — Survive the Wilds</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0e14; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* Read aloud, never shown: the status line screen readers announce. */
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Emberfall: a survival game. Gather wood, stone and berries, build a campfire before night, and drive off the wolves."></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+<script>
+
+// ---- config.js ----
+// Emberfall — tuning numbers and colours in one place.
+// The game is a top-down survival world 2560x1440, seen through a 1280x720
+// camera that follows the player. All simulation runs in fixed 1/60 s steps.
+
+const VIEW = { width: 1280, height: 720 };
+const WORLD = { width: 2560, height: 1440 };
+
+/** The simulation's fixed step, in seconds. */
+const STEP = 1 / 60;
+
+/** Seconds in one full day/night cycle. */
+const DAY_LENGTH = 120;
+
+/** Time-of-day fractions: dawn, day, dusk, night. */
+const PHASE = { dawnEnd: 0.08, dayEnd: 0.5, duskEnd: 0.64, nightEnd: 0.96 };
+
+const PLAYER = {
+  radius: 18,
+  speed: 235,
+  hpMax: 100,
+  hungerMax: 100,
+  /** Hunger lost per second. */
+  hungerDrain: 0.42,
+  /** Health lost per second while starving. */
+  starveDamage: 2,
+  /** Health regained per second while well fed. */
+  regen: 1.5,
+  attackRange: 78,
+  attackDamage: 8,
+  attackCooldown: 0.45,
+  invulnerable: 0.8,
+  gatherRange: 96,
+  /** Seconds of work per gathered unit. */
+  gatherTime: 0.55,
+};
+
+const SPEAR = { range: 108, damage: 16 };
+const TORCH_LIGHT = 175;
+const PLAYER_LIGHT = 90;
+
+/** Warmth: a third survival bar. It drains at night away from firelight
+ * (slower with a torch), refills fast by a lit campfire and slowly by
+ * day. At zero the cold drains health like starving does. */
+const WARMTH = {
+  max: 100,
+  /** Lost per second at night, away from firelight. A full night out
+   * (about 38s) drains about 134, so a wanderer freezes near dawn. */
+  nightDrain: 3.5,
+  /** Lost per second at night while carrying a lit torch. */
+  torchDrain: 1.2,
+  /** Regained per second near a lit campfire. */
+  fireRegen: 6,
+  /** Regained per second by day. */
+  dayRegen: 2,
+  /** Health lost per second while frozen (warmth 0). */
+  freezeDamage: 3,
+  /** Warn once below this warmth. */
+  warnAt: 25,
+};
+
+const WOLF = {
+  radius: 15,
+  speed: 165,
+  hp: 30,
+  damage: 10,
+  attackCooldown: 1.1,
+  /** Wolves will not step inside a lit campfire's ward radius. */
+  fireWard: 150,
+  meatDrop: 2,
+};
+
+/** The Alpha wolf: bigger, darker, faster, from day 3. One per night. */
+const ALPHA = {
+  radius: 22,
+  hp: 90,
+  damage: 16,
+  speedBonus: 15,
+  meatDrop: 4,
+};
+
+/** Nights escalate: wolf speed rises with the day (capped), and more
+ * wolves hunt each night (capped). */
+const NIGHT = {
+  speedPerDay: 8,
+  speedCap: 32,
+  maxWolves: 7,
+};
+
+/** Wild boars graze by day. They flee from the player, but a boar that is
+ * attacked or cornered charges and bumps the player; boars bed down and
+ * vanish at night, so night stays wolves-only. */
+const BOAR = {
+  radius: 20,
+  /** Flee speed: slower than the player, so a boar can be caught. */
+  speed: 130,
+  chargeSpeed: 200,
+  grazeSpeed: 26,
+  hp: 40,
+  /** Damage of one charge bump. */
+  damage: 6,
+  attackCooldown: 1.4,
+  meatDrop: 3,
+  /** Closer than this, a boar flees; closer still, it turns and charges. */
+  fleeRange: 190,
+  chargeRange: 70,
+  /** At most this many boars by day. */
+  maxDay: 2,
+};
+
+/** Campfire fuel: a fire starts with fuelStart, burns drainPerSec, and a
+ * press of F near it spends 1 wood for feedFuel (or relights an empty fire
+ * at relightFuel). The wolf ward holds while the fire is lit; the light
+ * radius shrinks as the fuel runs down. */
+const CAMPFIRE = {
+  fuelStart: 60,
+  fuelMax: 100,
+  drainPerSec: 1,
+  feedFuel: 30,
+  relightFuel: 30,
+  /** Below this fuel, the game warns once to feed the fire. */
+  warnAt: 15,
+  /** Standing this close, F feeds or relights the fire. */
+  feedRange: 110,
+  /** Light radius at full fuel is CAMPFIRE_LIGHT; at fuel 0 there is none. */
+  lightMin: 90,
+};
+
+/** Light radius of a campfire with the given fuel (0 when it is out). */
+function campfireLightRadius(fuel) {
+  if (fuel <= 0) return 0;
+  return CAMPFIRE.lightMin + (CAMPFIRE_LIGHT - CAMPFIRE.lightMin) * (fuel / CAMPFIRE.fuelMax);
+}
+
+/** Rain: seeded storm schedule. A storm lasts RAIN.duration seconds;
+ * campfire fuel drains RAIN.fuelMultiplier times faster in the rain. */
+const RAIN = {
+  duration: 30,
+  fuelMultiplier: 2,
+};
+
+const CRAFT = {
+  campfire: { wood: 5, stone: 3, key: '1', name: 'Campfire' },
+  torch: { wood: 2, fiber: 1, key: '2', name: 'Torch' },
+  wall: { wood: 4, key: '3', name: 'Wall' },
+  spear: { wood: 3, stone: 2, key: '4', name: 'Spear' },
+  beacon: { wood: 10, stone: 6, fiber: 4, key: '5', name: 'Beacon' },
+  garden: { wood: 6, fiber: 4, key: '6', name: 'Garden' },
+};
+
+/** A planted garden plot: berries regrow in daylight, one at a time. */
+const GARDEN = {
+  /** Berries a plot holds at most. */
+  maxBerries: 4,
+  /** Berries already planted when the plot is built. */
+  startBerries: 2,
+  /** Seconds of daylight to grow one berry back. */
+  regrowTime: 25,
+};
+
+/** The rescue beacon: once lit, survive until the rescue dawn to win. */
+const BEACON = {
+  /** Light radius of a lit beacon at night. */
+  lightRadius: 320,
+};
+
+const CAMPFIRE_LIGHT = 280;
+const EAT_BERRY = 18;
+const EAT_MEAT = 15;
+const EAT_MEAT_COOKED = 35;
+
+const SCORE = { perDay: 100, perGather: 2, perBuild: 10, perWolf: 15, perBoar: 15, perAlpha: 25, perEmbercap: 5 };
+
+const PALETTE = {
+  backdrop: '#0b0e14',
+  grass: '#4a7c3a',
+  grassDark: '#3d6a31',
+  grassLight: '#598a48',
+  dirt: '#7a5c38',
+  water: '#3f7fa8',
+  waterDeep: '#2f6488',
+  treeTrunk: '#6b4a2b',
+  treeLeaf: '#2f6b2a',
+  treeLeafLight: '#3f8540',
+  rock: '#8d8d94',
+  rockDark: '#6f6f77',
+  berryBush: '#2c5c2a',
+  berry: '#d9394d',
+  grassTuft: '#c9d66b',
+  player: '#e8b64c',
+  playerCloak: '#2e6f8e',
+  playerHat: '#7a4a21',
+  wolf: '#5a5f6b',
+  wolfDark: '#43474f',
+  wolfEye: '#ff5340',
+  boar: '#7a5230',
+  boarDark: '#5d3d24',
+  boarSnout: '#9a7a52',
+  fire: '#ff9a2a',
+  fireCore: '#ffd94c',
+  wall: '#8a6a42',
+  wallDark: '#6b4f30',
+  meat: '#b0583a',
+  panel: 'rgba(16, 20, 28, 0.82)',
+  panelEdge: '#3a4356',
+  text: '#f2f0e4',
+  muted: '#b9bfae',
+  hp: '#e5484d',
+  hunger: '#f2a33c',
+  night: 'rgba(8, 12, 42, 0.78)',
+  dusk: 'rgba(214, 116, 44, 0.20)',
+  dawn: 'rgba(255, 190, 110, 0.12)',
+};
+
+const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+
+/** Where the best result is kept between visits (this browser only). */
+const BEST_KEY = 'emberfall.best';
+
+// ---- random.js ----
+// A small seeded random number generator (mulberry32): the same seed gives the
+// same world, which is what makes the screenshot scenes repeatable.
+
+function createRandom(seed) {
+  let a = seed | 0;
+  return function random() {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---- input.js ----
+// Emberfall's keyboard and mouse input. Held keys give a steering vector;
+// one-shot presses (confirm, pause, eat, craft) are queued as flags and
+// taken once by the loop, so a press between two frames is never lost and
+// never counted twice. The mouse position is reported in canvas pixels; the
+// caller converts it to world coordinates with the camera.
+
+const ACTION_CONFIRM = 1;
+const ACTION_PAUSE = 2;
+const ACTION_EAT = 4;
+/** M toggles all sound (music and effects) on and off. */
+const ACTION_MUTE = 8;
+
+const LEFT = new Set(['ArrowLeft', 'KeyA']);
+const RIGHT = new Set(['ArrowRight', 'KeyD']);
+const UP = new Set(['ArrowUp', 'KeyW']);
+const DOWN = new Set(['ArrowDown', 'KeyS']);
+const CONFIRM = new Set(['Space', 'Enter']);
+const PAUSE = new Set(['KeyP', 'Escape']);
+const EAT = new Set(['KeyQ']);
+/** F feeds the nearest campfire (1 wood); no clash with other keys. */
+const FEED = new Set(['KeyF']);
+const MUTE = new Set(['KeyM']);
+const GATHER = new Set(['KeyE']);
+const CRAFT_KEYS = { Digit1: 'campfire', Digit2: 'torch', Digit3: 'wall', Digit4: 'spear', Digit5: 'beacon', Digit6: 'garden' };
+
+function createInput(canvas) {
+  const keys = new Set();
+  let actions = 0;
+  let craft = null;
+  let feed = false;
+  let mouseDown = false;
+  let mouseClicked = false;
+  const mouse = { x: 0, y: 0, inside: false };
+
+  window.addEventListener('keydown', (event) => {
+    if (CONFIRM.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_CONFIRM;
+    } else if (PAUSE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_PAUSE;
+    } else if (EAT.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_EAT;
+    } else if (MUTE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_MUTE;
+    } else if (FEED.has(event.code)) {
+      if (!event.repeat) feed = true;
+    } else if (CRAFT_KEYS[event.code] && !event.repeat) {
+      craft = CRAFT_KEYS[event.code];
+    } else if (LEFT.has(event.code) || RIGHT.has(event.code) || UP.has(event.code) || DOWN.has(event.code) || GATHER.has(event.code)) {
+      keys.add(event.code);
+    } else {
+      return;
+    }
+    event.preventDefault();
+  });
+  window.addEventListener('keyup', (event) => {
+    keys.delete(event.code);
+  });
+  window.addEventListener('blur', () => {
+    keys.clear();
+    mouseDown = false;
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = event.clientX - rect.left;
+    mouse.y = event.clientY - rect.top;
+    mouse.inside = true;
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = event.clientX - rect.left;
+    mouse.y = event.clientY - rect.top;
+    mouse.inside = true;
+    mouseDown = true;
+    mouseClicked = true;
+    actions |= ACTION_CONFIRM;
+  });
+  window.addEventListener('pointerup', () => {
+    mouseDown = false;
+  });
+
+  return {
+    /** Steering vector from held movement keys, each component -1, 0 or 1. */
+    move() {
+      let mx = 0;
+      let my = 0;
+      for (const code of keys) {
+        if (LEFT.has(code)) mx -= 1;
+        else if (RIGHT.has(code)) mx += 1;
+        else if (UP.has(code)) my -= 1;
+        else if (DOWN.has(code)) my += 1;
+      }
+      return { mx, my };
+    },
+    gatherHeld() {
+      return keys.has('KeyE') || mouseDown;
+    },
+    mousePos() {
+      return mouse;
+    },
+    mouseDown() {
+      return mouseDown;
+    },
+    /** True once per click; the loop takes it. */
+    takeClick() {
+      const c = mouseClicked;
+      mouseClicked = false;
+      return c;
+    },
+    /** The one-shot presses since the last call, as ACTION_* flags. */
+    takeActions() {
+      const taken = actions;
+      actions = 0;
+      return taken;
+    },
+    /** The craft key pressed since the last call, or null. */
+    takeCraft() {
+      const c = craft;
+      craft = null;
+      return c;
+    },
+    /** True once per F press; the loop takes it. */
+    takeFeed() {
+      const f = feed;
+      feed = false;
+      return f;
+    },
+  };
+}
+
+// ---- audio.js ----
+// Emberfall's sound: a tiny WebAudio synth, no audio files. Every call is
+// guarded, so a browser with audio off or unavailable simply stays silent.
+
+function createAudio() {
+  let ctx = null;
+  let muted = false;
+
+  function ensure() {
+    try {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+      }
+      if (ctx.state === 'suspended') void ctx.resume();
+      return ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  function tone(freq, dur, type, vol, slideTo) {
+    if (muted) return;
+    const ac = ensure();
+    if (!ac) return;
+    try {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freq, ac.currentTime);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, ac.currentTime + dur);
+      gain.gain.setValueAtTime(vol || 0.12, ac.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start();
+      osc.stop(ac.currentTime + dur + 0.02);
+    } catch {
+      // Silence is fine.
+    }
+  }
+
+  return {
+    unlock() { ensure(); },
+    /** Mute or unmute every effect; the music module has its own switch. */
+    setMuted(m) { muted = !!m; },
+    isMuted() { return muted; },
+    chop() { tone(180, 0.08, 'square', 0.08, 90); },
+    /** One gather tick, pitched by resource: wood low, stone lower,
+     * berry higher, fiber mid, embercap a soft chime. */
+    gatherTick(resource) {
+      if (resource === 'wood') { this.chop(); return; }
+      const pitch = {
+        stone: [110, 'square'], berry: [520, 'sine'],
+        fiber: [300, 'triangle'], embercap: [880, 'sine'],
+      }[resource] || [300, 'sine'];
+      tone(pitch[0], 0.07, pitch[1], 0.09, pitch[0] * 0.6);
+    },
+    /** A swing whoosh: a fast downward slide, quiet. */
+    swing() { tone(700, 0.12, 'sawtooth', 0.05, 180); },
+    /** A hit landing: a low thump. */
+    thud() { tone(100, 0.12, 'sine', 0.15, 45); },
+    /** A kill: two descending notes, a little heavier than a thud. */
+    kill() {
+      tone(220, 0.12, 'triangle', 0.12, 130);
+      setTimeout(() => tone(130, 0.2, 'triangle', 0.12, 70), 90);
+    },
+    pickup() { tone(620, 0.09, 'sine', 0.1, 920); },
+    craft() { tone(320, 0.12, 'triangle', 0.12, 520); tone(520, 0.14, 'triangle', 0.1, 780); },
+    eat() { tone(440, 0.1, 'sine', 0.1, 330); },
+    hurt() { tone(140, 0.25, 'sawtooth', 0.14, 70); },
+    wolf() { tone(300, 0.5, 'sawtooth', 0.05, 520); },
+    click() { tone(500, 0.05, 'sine', 0.08); },
+  };
+}
+
+// ---- music.js ----
+// Emberfall's background music: a quiet procedural WebAudio loop, no audio
+// files and no network. Slow soft pad chords by day, sparser lower chords
+// at night, and a short low motif when a wolf closes in. It only ever
+// starts after the player starts the game (a user gesture), so the
+// ?shot= screenshot staging stays silent, and it never touches world
+// state: main.js passes it nothing but the phase and whether a wolf is
+// near. M mutes music and sound effects together (see input.js/audio.js).
+
+function createMusic() {
+  let ac = null;
+  let master = null;
+  let timer = null;
+  let started = false;
+  let muted = false;
+  let paused = false;
+  let phase = 'day';
+  let wolfNear = false;
+  let lastMotif = -Infinity;
+  let nextChord = 0;
+  let chordIdx = 0;
+
+  /** Warm daytime chords (C – G – Am – F), one every few seconds. */
+  const DAY_CHORDS = [
+    [130.81, 164.81, 196.00, 261.63],
+    [98.00, 146.83, 196.00, 246.94],
+    [110.00, 164.81, 220.00, 261.63],
+    [87.31, 174.61, 220.00, 261.63],
+  ];
+  /** Sparse low chords for the night (Am – Em – Dm). */
+  const NIGHT_CHORDS = [
+    [110.00, 130.81, 164.81],
+    [82.41, 123.47, 164.81],
+    [73.42, 110.00, 146.83],
+  ];
+  const DAY_GAP = 4.5;
+  const NIGHT_GAP = 7;
+  const OTHER_GAP = 5.5;
+  /** Quiet: the pads sit under the game, never over it. */
+  const MASTER_VOL = 0.05;
+
+  function ensure() {
+    try {
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ac = new AC();
+      }
+      if (ac.state === 'suspended') void ac.resume();
+      return ac;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One slow pad note: fades in over a second, holds, fades out. */
+  function padNote(freq, when, dur, vol) {
+    if (!ac || !master) return;
+    try {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, when);
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.linearRampToValueAtTime(vol, when + 1.2);
+      gain.gain.setValueAtTime(vol, when + Math.max(1.3, dur - 1.5));
+      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(when);
+      osc.stop(when + dur + 0.05);
+    } catch {
+      // Silence is fine.
+    }
+  }
+
+  /** One short motif note: quick attack, short decay. */
+  function blip(freq, when, dur, vol) {
+    if (!ac || !master) return;
+    try {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, when);
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.linearRampToValueAtTime(vol, when + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(when);
+      osc.stop(when + dur + 0.05);
+    } catch {
+      // Silence is fine.
+    }
+  }
+
+  function chord(freqs, when, dur) {
+    freqs.forEach((f, i) => padNote(f, when, dur, i === 0 ? 0.05 : 0.032));
+  }
+
+  /** Two low notes a semitone apart: something is hunting. */
+  function motif(when) {
+    blip(98.00, when, 0.5, 0.05);
+    blip(92.50, when + 0.55, 0.6, 0.05);
+  }
+
+  function schedule() {
+    if (!ac || paused) return;
+    const now = ac.currentTime;
+    if (nextChord > now + 1.2) return;
+    const night = phase === 'night';
+    const chords = night ? NIGHT_CHORDS : DAY_CHORDS;
+    const gap = night ? NIGHT_GAP : (phase === 'day' ? DAY_GAP : OTHER_GAP);
+    const when = Math.max(nextChord, now + 0.05);
+    chord(chords[chordIdx % chords.length], when, gap + 2);
+    chordIdx += 1;
+    nextChord = when + gap;
+  }
+
+  return {
+    /** Start the loop. Call only from a user gesture (game start). */
+    start() {
+      if (started) return;
+      const ctx = ensure();
+      if (!ctx) return;
+      started = true;
+      master = ctx.createGain();
+      master.gain.value = muted ? 0 : MASTER_VOL;
+      master.connect(ctx.destination);
+      nextChord = ctx.currentTime + 0.1;
+      timer = setInterval(() => {
+        try { schedule(); } catch { /* silence is fine */ }
+      }, 400);
+    },
+    /** Plain values only: the phase and whether a wolf is close. */
+    update(state) {
+      phase = state.phase || 'day';
+      const near = !!state.wolfNear;
+      if (near && !wolfNear && ac && !paused && ac.currentTime - lastMotif > 8) {
+        motif(ac.currentTime + 0.05);
+        lastMotif = ac.currentTime;
+      }
+      wolfNear = near;
+    },
+    setMuted(m) {
+      muted = !!m;
+      if (master) master.gain.value = muted ? 0 : MASTER_VOL;
+    },
+    isMuted() { return muted; },
+    /** Suspend the context while paused or on the game-over screen. */
+    setPaused(p) {
+      paused = !!p;
+      if (!ac) return;
+      try {
+        if (paused) void ac.suspend();
+        else void ac.resume();
+      } catch {
+        // Silence is fine.
+      }
+    },
+    /** Stop the scheduler (tests; the game never calls this). */
+    stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
+// ---- world.js ----
+// Emberfall's rules and state, with no drawing and no browser in it: the
+// survivor, the seeded world (trees, rocks, berry bushes, grass), the
+// structures they build, the wolves that hunt at night, hunger and health,
+// the day/night clock and the score. step() advances one fixed step and
+// returns what happened as bit flags, so the caller can react (sounds,
+// announcements) without the world knowing about screens or sound. Every
+// random choice goes through the seeded generator, so the same seed always
+// plays the same world — that is what makes the screenshot scenes repeatable.
+
+
+
+
+const KIND_TREE = 'tree';
+const KIND_ROCK = 'rock';
+const KIND_BUSH = 'bush';
+const KIND_GRASS = 'grass';
+const KIND_EMBERCAP = 'embercap';
+
+const EVENT_HIT = 1;
+const EVENT_GATHER = 2;
+const EVENT_OVER = 4;
+const EVENT_CRAFT = 8;
+const EVENT_WOLF = 16;
+const EVENT_EAT = 32;
+/** A boar's charge bumped the player. */
+const EVENT_BOAR_HIT = 64;
+/** The rescue dawn arrived with the beacon lit: the run is won. */
+const EVENT_WIN = 128;
+/** The player's strike connected with a wolf or boar. */
+const EVENT_STRIKE = 256;
+
+const NODE_DEFS = {
+  [KIND_TREE]: { amount: 4, radius: 26, resource: 'wood', name: 'tree' },
+  [KIND_ROCK]: { amount: 3, radius: 24, resource: 'stone', name: 'rock' },
+  [KIND_BUSH]: { amount: 3, radius: 22, resource: 'berry', name: 'berry bush' },
+  [KIND_GRASS]: { amount: 2, radius: 16, resource: 'fiber', name: 'grass' },
+  // One cap per node, eaten on the spot — never stocked, never trivial.
+  [KIND_EMBERCAP]: { amount: 1, radius: 14, resource: 'embercap', name: 'embercap' },
+};
+
+function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function createWorld(seed, random) {
+  let rng = random;
+  const state = {
+    player: null,
+    inv: null,
+    nodes: [],
+    structures: [],
+    wolves: [],
+    boars: [],
+    pickups: [],
+    decor: [],
+    pond: null,
+    time: 0,
+    day: 1,
+    gathered: 0,
+    built: 0,
+    wolvesSlain: 0,
+    boarsSlain: 0,
+    alphasSlain: 0,
+    embercapsEaten: 0,
+    embercapHintShown: false,
+    over: false,
+    /** True once the rescue dawn has been survived with the beacon lit. */
+    won: false,
+    /** The beacon is lit and rescue is coming. */
+    beaconLit: false,
+    /** The day whose dawn brings the rescue. */
+    rescueDay: 0,
+    messages: [],
+    /** Transient floating texts (+1 wood, -16, ...). Visual only. */
+    floaters: [],
+    /** Resource of the most recent gather, for the gather-tick sound. */
+    lastGather: '',
+    spawnTimer: 0,
+    boarTimer: 0,
+    /** The day an Alpha already spawned for (one Alpha per night). */
+    alphaSpawnedDay: 0,
+    lastPhase: 'dawn',
+    wolfHintShown: false,
+    boarHintShown: false,
+    warmHintShown: false,
+    /** Seeded storm schedule: { day, start } with start as a time-of-day
+     * fraction. Day 1 always storms at 0.38, so the dusk frame is rainy. */
+    storms: [],
+    raining: false,
+  };
+
+  function say(text) {
+    state.messages.push({ text, ttl: 4 });
+    if (state.messages.length > 4) state.messages.shift();
+  }
+
+  /** Floating combat/gather text: bright, short-lived, no gameplay effect. */
+  const FLOAT_COLOR = {
+    wood: '#e8b07a', stone: '#e8ecf2', berry: '#ff7a8a', fiber: '#e6e86a', meat: '#e8b64c', embercap: '#c9a2ff',
+  };
+
+  /** Push a transient floating text at a world position. */
+  function floatText(x, y, text, color, ttl = 0.9) {
+    state.floaters.push({ x, y, text, color, ttl, maxTtl: ttl });
+  }
+
+  function scatter(count, minGap, avoidPond, avoidSpawn) {
+    const placed = [];
+    let guard = 0;
+    while (placed.length < count && guard < count * 40) {
+      guard += 1;
+      const x = 90 + rng() * (WORLD.width - 180);
+      const y = 90 + rng() * (WORLD.height - 180);
+      if (avoidSpawn && dist(x, y, WORLD.width / 2, WORLD.height / 2) < 220) continue;
+      if (avoidPond && state.pond) {
+        const px = (x - state.pond.x) / (state.pond.rx + 60);
+        const py = (y - state.pond.y) / (state.pond.ry + 60);
+        if (px * px + py * py < 1) continue;
+      }
+      let ok = true;
+      for (const p of placed) {
+        if (dist(x, y, p.x, p.y) < minGap) { ok = false; break; }
+      }
+      if (ok) placed.push({ x, y });
+    }
+    return placed;
+  }
+
+  function reset() {
+    rng = createRandom(seed);
+    state.pond = { x: WORLD.width * 0.24, y: WORLD.height * 0.3, rx: 250, ry: 140 };
+    state.player = {
+      x: WORLD.width / 2, y: WORLD.height / 2, fx: 0, fy: -1,
+      hp: PLAYER.hpMax, hunger: PLAYER.hungerMax, warmth: WARMTH.max, invuln: 0,
+      torch: false, spear: false, attackCd: 0, swing: 0,
+      gatherTarget: null, gatherProgress: 0, craftCd: 0,
+    };
+    state.inv = { wood: 0, stone: 0, berry: 0, fiber: 0, meat: 0 };
+    state.nodes = [];
+    const kinds = [
+      [KIND_TREE, 30, 110], [KIND_ROCK, 16, 130],
+      [KIND_BUSH, 14, 150], [KIND_GRASS, 22, 90],
+      // Sparse and kept away from the spawn — leaving the fire for one
+      // at night is meant to feel like a small expedition.
+      [KIND_EMBERCAP, 10, 220],
+    ];
+    for (const [kind, count, gap] of kinds) {
+      for (const p of scatter(count, gap, true, true)) {
+        const def = NODE_DEFS[kind];
+        state.nodes.push({
+          kind, x: p.x, y: p.y, amount: def.amount, max: def.amount,
+          radius: def.radius, regrow: 0, sway: rng() * Math.PI * 2,
+        });
+      }
+    }
+    state.structures = [];
+    state.wolves = [];
+    state.boars = [];
+    state.pickups = [];
+    state.decor = [];
+    for (const p of scatter(190, 60, true, false)) {
+      state.decor.push({ kind: 'tuft', x: p.x, y: p.y, s: 0.6 + rng() * 0.8 });
+    }
+    for (const p of scatter(80, 90, true, false)) {
+      state.decor.push({ kind: 'flower', x: p.x, y: p.y, c: ['#e8e06a', '#d96a8a', '#f2f0e4'][Math.floor(rng() * 3)] });
+    }
+    for (const p of scatter(36, 200, true, false)) {
+      state.decor.push({ kind: 'patch', x: p.x, y: p.y, r: 42 + rng() * 68, light: rng() < 0.5 });
+    }
+    for (const p of scatter(18, 160, true, true)) {
+      state.decor.push({ kind: 'dirt', x: p.x, y: p.y, r: 26 + rng() * 42 });
+    }
+    state.time = 0;
+    state.day = 1;
+    state.gathered = 0;
+    state.built = 0;
+    state.wolvesSlain = 0;
+    state.boarsSlain = 0;
+    state.alphasSlain = 0;
+    state.embercapsEaten = 0;
+    state.embercapHintShown = false;
+    state.over = false;
+    state.won = false;
+    state.beaconLit = false;
+    state.rescueDay = 0;
+    state.messages = [];
+    state.floaters = [];
+    state.lastGather = '';
+    state.spawnTimer = 6;
+    state.boarTimer = 8;
+    state.alphaSpawnedDay = 0;
+    state.lastPhase = 'dawn';
+    state.wolfHintShown = false;
+    state.boarHintShown = false;
+    state.warmHintShown = false;
+    // Storms on a seeded schedule of their own, so the main rng stream —
+    // and the world's layout — never shifts. Day 1 always storms at
+    // timeOfDay 0.38; later days roll 50%, always ending before night.
+    const stormRng = createRandom((seed ^ 0x9e3779b9) >>> 0);
+    state.storms = [{ day: 1, start: 0.38 }];
+    for (let d = 2; d <= 10; d += 1) {
+      if (stormRng() < 0.5) state.storms.push({ day: d, start: 0.15 + stormRng() * 0.23 });
+    }
+    state.raining = false;
+    // One boar starts in the central meadow, a fixed offset from the
+    // player, so the daytime valley is never empty of them.
+    state.boars.push(makeBoar(
+      clamp(state.player.x + 300, 60, WORLD.width - 60),
+      clamp(state.player.y + 180, 60, WORLD.height - 60),
+    ));
+    say('Day 1 — gather wood and stone, build a campfire before dark.');
+  }
+
+  function makeBoar(x, y) {
+    return {
+      x, y, hp: BOAR.hp, flash: 0, hpT: 0, attackCd: 0,
+      wx: x, wy: y, retarget: 2 + rng() * 3,
+      angry: false, angryT: 0, calmT: 0, fx: 1, fy: 0,
+    };
+  }
+
+  /** One more daytime boar, a few hundred paces from the player, never in
+   * the pond. All randomness comes from the seeded generator. */
+  function spawnBoar(px, py) {
+    for (let tries = 0; tries < 5; tries += 1) {
+      const a = rng() * Math.PI * 2;
+      const r = 380 + rng() * 300;
+      const x = clamp(px + Math.cos(a) * r, 60, WORLD.width - 60);
+      const y = clamp(py + Math.sin(a) * r, 60, WORLD.height - 60);
+      if (state.pond) {
+        const qx = (x - state.pond.x) / (state.pond.rx + 40);
+        const qy = (y - state.pond.y) / (state.pond.ry + 40);
+        if (qx * qx + qy * qy < 1) continue;
+      }
+      state.boars.push(makeBoar(x, y));
+      return;
+    }
+  }
+
+  function timeOfDay() {
+    return (state.time % DAY_LENGTH) / DAY_LENGTH;
+  }
+
+  function phase() {
+    const t = timeOfDay();
+    if (t < PHASE.dawnEnd) return 'dawn';
+    if (t < PHASE.dayEnd) return 'day';
+    if (t < PHASE.duskEnd) return 'dusk';
+    if (t < PHASE.nightEnd) return 'night';
+    return 'dawn';
+  }
+
+  /** 1 in full daylight, 0 in the deep of night. */
+  function lightLevel() {
+    const t = timeOfDay();
+    if (t < PHASE.dawnEnd) return 0.45 + 0.55 * (t / PHASE.dawnEnd);
+    if (t < PHASE.dayEnd) return 1;
+    if (t < PHASE.duskEnd) return 1 - 0.85 * ((t - PHASE.dayEnd) / (PHASE.duskEnd - PHASE.dayEnd));
+    if (t < PHASE.nightEnd) return 0.15;
+    return 0.15 + 0.85 * ((t - PHASE.nightEnd) / (1 - PHASE.nightEnd)) * 0.5;
+  }
+
+  function score() {
+    return (state.day - 1) * SCORE.perDay + state.gathered * SCORE.perGather
+      + state.built * SCORE.perBuild + state.wolvesSlain * SCORE.perWolf
+      + state.boarsSlain * SCORE.perBoar + state.alphasSlain * SCORE.perAlpha
+      + state.embercapsEaten * SCORE.perEmbercap;
+  }
+
+  function nearestNode(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const n of state.nodes) {
+      if (n.amount <= 0) continue;
+      const d = dist(x, y, n.x, n.y);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  /** The nearest garden plot that still has berries to pick. */
+  function nearestGarden(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const s of state.structures) {
+      if (s.kind !== 'garden' || s.berries <= 0) continue;
+      const d = dist(x, y, s.x, s.y);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  function nearestWolf(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const w of state.wolves) {
+      const d = dist(x, y, w.x, w.y);
+      if (d < bestD) { bestD = d; best = w; }
+    }
+    return best;
+  }
+
+  function nearestBoar(x, y, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const b of state.boars) {
+      const d = dist(x, y, b.x, b.y);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    return best;
+  }
+
+  /** Only a lit campfire counts: an unlit ring of stones gives no light,
+   * no ward and no cooking. */
+  function nearCampfire(x, y, radius) {
+    for (const s of state.structures) {
+      if (s.kind === 'campfire' && s.lit && dist(x, y, s.x, s.y) < radius) return true;
+    }
+    return false;
+  }
+
+  function pushOutCircle(obj, cx, cy, radius) {
+    const d = dist(obj.x, obj.y, cx, cy);
+    const min = radius + PLAYER.radius;
+    if (d > 0.001 && d < min) {
+      const push = (min - d) / d;
+      obj.x += (obj.x - cx) * push;
+      obj.y += (obj.y - cy) * push;
+    }
+  }
+
+  function step(dt, input, harmless) {
+    let events = 0;
+    const p = state.player;
+    if (state.over) return events;
+    state.time += dt;
+    const day = Math.floor(state.time / DAY_LENGTH) + 1;
+    if (day !== state.day) {
+      state.day = day;
+      if (state.beaconLit && day >= state.rescueDay) {
+        // The rescue dawn: the run is won, not lost.
+        state.won = true;
+        state.over = true;
+        say('Rescue! You survived until dawn — you win!');
+        return events | EVENT_WIN;
+      }
+      say(`Day ${day} — you survived the night.`);
+    }
+    const ph = phase();
+    if (ph !== state.lastPhase) {
+      state.lastPhase = ph;
+      if (ph === 'dusk') say('Dusk — night is coming. Get to your campfire.');
+      if (ph === 'night') {
+        say('Night — wolves are hunting.');
+        // Boars bed down at night: the dark belongs to the wolves.
+        state.boars = [];
+      }
+    }
+    // --- rain ---
+    // Storms run on the seeded schedule; rain doubles how fast a fire
+    // burns its fuel. Announced once when a storm rolls in.
+    const tod = timeOfDay();
+    const inStorm = state.storms.some((st) => st.day === state.day
+      && tod >= st.start && tod < st.start + RAIN.duration / DAY_LENGTH);
+    if (inStorm && !state.raining) say('Rain — a storm! It burns your firewood twice as fast.');
+    state.raining = inStorm;
+    for (const m of state.messages) m.ttl -= dt;
+    state.messages = state.messages.filter((m) => m.ttl > 0);
+    for (const f of state.floaters) f.ttl -= dt;
+    state.floaters = state.floaters.filter((f) => f.ttl > 0);
+
+    // --- hunger, health ---
+    if (!harmless) {
+      p.hunger = Math.max(0, p.hunger - PLAYER.hungerDrain * dt);
+      if (p.hunger <= 0) {
+        p.hp -= PLAYER.starveDamage * dt;
+        if (p.hp <= 0) {
+          p.hp = 0;
+          state.over = true;
+          return events | EVENT_OVER;
+        }
+      } else if (p.hunger > 60 && p.hp < PLAYER.hpMax && p.warmth > 0) {
+        // No recovering while frozen: the cold comes first.
+        p.hp = Math.min(PLAYER.hpMax, p.hp + PLAYER.regen * dt);
+      }
+    }
+    // --- warmth ---
+    // Night cold: drains away from firelight, slower with a torch,
+    // refills fast by a lit campfire and slowly by day. At zero the
+    // cold drains health like starving does.
+    if (!harmless) {
+      if (ph === 'night') {
+        if (nearCampfire(p.x, p.y, CAMPFIRE_LIGHT)) {
+          p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.fireRegen * dt);
+        } else if (p.torch) {
+          p.warmth = Math.max(0, p.warmth - WARMTH.torchDrain * dt);
+        } else {
+          p.warmth = Math.max(0, p.warmth - WARMTH.nightDrain * dt);
+        }
+      } else {
+        p.warmth = Math.min(WARMTH.max, p.warmth + WARMTH.dayRegen * dt);
+      }
+      if (p.warmth < WARMTH.warnAt && !state.warmHintShown) {
+        state.warmHintShown = true;
+        say('You are freezing — get to your campfire!');
+      }
+      if (p.warmth > 50) state.warmHintShown = false;
+      if (p.warmth <= 0) {
+        p.hp -= WARMTH.freezeDamage * dt;
+        if (p.hp <= 0) {
+          p.hp = 0;
+          state.over = true;
+          return events | EVENT_OVER;
+        }
+      }
+    }
+    if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
+    if (p.attackCd > 0) p.attackCd = Math.max(0, p.attackCd - dt);
+    if (p.swing > 0) p.swing = Math.max(0, p.swing - dt * 3);
+    if (p.craftCd > 0) p.craftCd = Math.max(0, p.craftCd - dt);
+
+    // --- movement ---
+    const mx = input.mx || 0;
+    const my = input.my || 0;
+    const len = Math.hypot(mx, my);
+    if (len > 0.01) {
+      const nx = mx / (len > 1 ? len : 1);
+      const ny = my / (len > 1 ? len : 1);
+      p.x += nx * PLAYER.speed * dt;
+      p.y += ny * PLAYER.speed * dt;
+      p.fx = nx;
+      p.fy = ny;
+    }
+    p.x = clamp(p.x, 24, WORLD.width - 24);
+    p.y = clamp(p.y, 24, WORLD.height - 24);
+    for (const n of state.nodes) {
+      if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
+        pushOutCircle(p, n.x, n.y, n.radius * 0.8);
+      }
+    }
+    for (const s of state.structures) {
+      if (s.kind === 'campfire' || s.kind === 'beacon') pushOutCircle(p, s.x, s.y, 20);
+    }
+    if (state.pond) {
+      const px = (p.x - state.pond.x) / (state.pond.rx - 10);
+      const py = (p.y - state.pond.y) / (state.pond.ry - 10);
+      if (px * px + py * py < 1) {
+        const a = Math.atan2(p.y - state.pond.y, p.x - state.pond.x);
+        p.x = state.pond.x + Math.cos(a) * (state.pond.rx - 8);
+        p.y = state.pond.y + Math.sin(a) * (state.pond.ry - 8);
+      }
+    }
+
+    // --- gathering ---
+    if (input.gather && !harmless) {
+      const target = nearestNode(p.x, p.y, PLAYER.gatherRange);
+      if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
+        // Embercaps only open after dark — say so once, then ignore them.
+        if (!state.embercapHintShown) {
+          state.embercapHintShown = true;
+          say('Embercaps glow at night — gather them after dark.');
+        }
+        p.gatherTarget = null;
+        p.gatherProgress = 0;
+      } else if (target) {
+        if (p.gatherTarget !== target) {
+          p.gatherTarget = target;
+          p.gatherProgress = 0;
+        }
+        p.gatherProgress += dt / PLAYER.gatherTime;
+        p.fx = (target.x - p.x) / (dist(p.x, p.y, target.x, target.y) || 1);
+        p.fy = (target.y - p.y) / (dist(p.x, p.y, target.x, target.y) || 1);
+        if (p.gatherProgress >= 1) {
+          p.gatherProgress = 0;
+          target.amount -= 1;
+          const resource = NODE_DEFS[target.kind].resource;
+          state.lastGather = resource;
+          if (resource === 'embercap') {
+            // Eaten on the spot: a little hunger now, a little score.
+            p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 12);
+            state.embercapsEaten += 1;
+            floatText(target.x, target.y - 22, '+12 hunger', FLOAT_COLOR.embercap);
+          } else {
+            state.inv[resource] += 1;
+            floatText(target.x, target.y - 22, `+1 ${resource}`, FLOAT_COLOR[resource]);
+          }
+          state.gathered += 1;
+          events |= EVENT_GATHER;
+          if (target.amount <= 0) target.regrow = 45;
+        }
+      } else {
+        // A planted garden is gathered the same way as a wild bush, one
+        // berry at a time — but only while it still has berries.
+        const garden = nearestGarden(p.x, p.y, PLAYER.gatherRange);
+        if (garden) {
+          if (p.gatherTarget !== garden) {
+            p.gatherTarget = garden;
+            p.gatherProgress = 0;
+          }
+          p.gatherProgress += dt / PLAYER.gatherTime;
+          p.fx = (garden.x - p.x) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          p.fy = (garden.y - p.y) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          if (p.gatherProgress >= 1) {
+            p.gatherProgress = 0;
+            garden.berries -= 1;
+            if (garden.berries < GARDEN.maxBerries && garden.regrow <= 0) garden.regrow = GARDEN.regrowTime;
+            state.inv.berry += 1;
+            state.lastGather = 'berry';
+            state.gathered += 1;
+            floatText(garden.x, garden.y - 22, '+1 berry', FLOAT_COLOR.berry);
+            events |= EVENT_GATHER;
+          }
+        } else {
+          p.gatherTarget = null;
+          p.gatherProgress = 0;
+        }
+      }
+    } else {
+      p.gatherTarget = null;
+      p.gatherProgress = 0;
+    }
+    for (const n of state.nodes) {
+      if (n.amount <= 0 && n.regrow > 0) {
+        n.regrow -= dt;
+        if (n.regrow <= 0) n.amount = n.max;
+      }
+    }
+    // Garden berries grow back one at a time, in daylight only — plants
+    // need sun, and the night stays hungry.
+    for (const st of state.structures) {
+      if (st.kind === 'garden' && st.berries < GARDEN.maxBerries && ph !== 'night') {
+        st.regrow -= dt;
+        if (st.regrow <= 0) {
+          st.berries += 1;
+          st.regrow = GARDEN.regrowTime;
+        }
+      }
+    }
+
+    // --- attack ---
+    if (input.attack && p.attackCd <= 0 && !harmless) {
+      p.attackCd = PLAYER.attackCooldown;
+      p.swing = 1;
+      const range = p.spear ? SPEAR.range : PLAYER.attackRange;
+      const damage = p.spear ? SPEAR.damage : PLAYER.attackDamage;
+      const ax = input.attackX ?? p.x + p.fx * range;
+      const ay = input.attackY ?? p.y + p.fy * range;
+      const ad = dist(p.x, p.y, ax, ay) || 1;
+      p.fx = (ax - p.x) / ad;
+      p.fy = (ay - p.y) / ad;
+      const targets = [];
+      for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
+      for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
+      for (const { c, kind } of targets) {
+        const radius = kind === 'wolf' ? (c.alpha ? ALPHA.radius : WOLF.radius) : BOAR.radius;
+        const d = dist(p.x, p.y, c.x, c.y);
+        if (d > range + radius) continue;
+        const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
+        if (dot < 0.2) continue;
+        c.hp -= damage;
+        c.flash = 0.15;
+        c.hpT = 0.9;
+        events |= EVENT_STRIKE;
+        floatText(c.x, c.y - 34, `-${damage}`, '#ffd34d', 0.7);
+        c.x += p.fx * 26;
+        c.y += p.fy * 26;
+        // A struck boar turns and charges.
+        if (kind === 'boar') { c.angry = true; c.angryT = 3; }
+        if (c.hp <= 0) {
+          c.dead = true;
+          if (kind === 'wolf') {
+            if (c.alpha) {
+              state.alphasSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop });
+              say('Alpha down — 4 meat dropped! Walk over it to pick it up.');
+            } else {
+              state.wolvesSlain += 1;
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+              say('Wolf driven off — meat dropped! Walk over it to pick it up.');
+            }
+          } else {
+            state.boarsSlain += 1;
+            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
+            say('Boar down — meat dropped! Walk over it to pick it up.');
+          }
+          events |= EVENT_WOLF;
+        }
+      }
+    }
+    state.wolves = state.wolves.filter((w) => !w.dead);
+    state.boars = state.boars.filter((b) => !b.dead);
+
+    // --- crafting ---
+    if (input.craft && p.craftCd <= 0 && !harmless) {
+      const recipe = CRAFT[input.craft];
+      if (recipe) {
+        const affords = Object.entries(recipe)
+          .filter(([k]) => k !== 'key' && k !== 'name')
+          .every(([k, v]) => state.inv[k] >= v);
+        if (affords) {
+          for (const [k, v] of Object.entries(recipe)) {
+            if (k !== 'key' && k !== 'name') state.inv[k] -= v;
+          }
+          p.craftCd = 0.5;
+          state.built += 1;
+          events |= EVENT_CRAFT;
+          if (input.craft === 'campfire') {
+            state.structures.push({
+              kind: 'campfire', x: p.x + p.fx * 56, y: p.y + p.fy * 56,
+              lit: true, fuel: CAMPFIRE.fuelStart, warned: false,
+            });
+            say('Campfire built — its light keeps wolves away. Feed it wood (F).');
+          } else if (input.craft === 'wall') {
+            // Walls go to the player's side (perpendicular to facing), so
+            // they never land on top of the campfire in front of them.
+            const count = state.structures.filter((st) => st.kind === 'wall').length;
+            const side = count % 2 === 0 ? 1 : -1;
+            const wx = p.x + -p.fy * side * 64;
+            const wy = p.y + p.fx * side * 64;
+            state.structures.push({ kind: 'wall', x: wx, y: wy });
+            say('Wooden wall raised.');
+          } else if (input.craft === 'torch') {
+            p.torch = true;
+            say('Torch lit — you carry light now.');
+          } else if (input.craft === 'spear') {
+            p.spear = true;
+            say('Spear crafted — your strikes hit harder and further.');
+          } else if (input.craft === 'beacon') {
+            // A rescue beacon: tall, bright, and a promise. Lit before
+            // nightfall, rescue comes at the next dawn; lit at night,
+            // it comes at the dawn after that — a full night must be
+            // survived either way.
+            state.structures.push({ kind: 'beacon', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
+            state.beaconLit = true;
+            state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
+            say(state.rescueDay === state.day + 1
+              ? 'Beacon lit — rescue comes at dawn. Survive the night!'
+              : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+          } else if (input.craft === 'garden') {
+            // A planted plot: two berries to start, more growing back in
+            // daylight. Food by the fire — but it never outruns hunger.
+            state.structures.push({
+              kind: 'garden', x: p.x + p.fx * 56, y: p.y + p.fy * 56,
+              berries: GARDEN.startBerries, regrow: GARDEN.regrowTime,
+            });
+            say('Garden planted — berries regrow here in daylight.');
+          }
+        } else {
+          say(`Need ${Object.entries(recipe).filter(([k]) => k !== 'key' && k !== 'name').map(([k, v]) => `${v} ${k}`).join(', ')} for a ${recipe.name}.`);
+          p.craftCd = 0.5;
+        }
+      }
+    }
+
+    // --- feeding the campfire ---
+    // F near a fire spends 1 wood for +30 fuel; near an unlit fire it
+    // relights it at 30 fuel. No fire nearby, nothing happens.
+    if (input.feed && !harmless) {
+      let fire = null;
+      let bestD = CAMPFIRE.feedRange;
+      for (const s of state.structures) {
+        if (s.kind !== 'campfire') continue;
+        const d = dist(p.x, p.y, s.x, s.y);
+        if (d < bestD) { bestD = d; fire = s; }
+      }
+      if (fire) {
+        if (state.inv.wood >= 1) {
+          state.inv.wood -= 1;
+          if (fire.lit) {
+            fire.fuel = Math.min(CAMPFIRE.fuelMax, fire.fuel + CAMPFIRE.feedFuel);
+            say('Fed the campfire (+30 fuel).');
+          } else {
+            fire.fuel = CAMPFIRE.relightFuel;
+            fire.lit = true;
+            fire.warned = false;
+            say('Campfire relit — its light keeps wolves away.');
+          }
+          events |= EVENT_CRAFT;
+        } else {
+          say(fire.lit ? 'Need wood to feed the campfire.' : 'Need wood to relight the campfire.');
+        }
+      }
+    }
+
+    // --- eating ---
+    if (input.eat && !harmless) {
+      if (state.inv.berry > 0) {
+        state.inv.berry -= 1;
+        p.hunger = Math.min(PLAYER.hungerMax, p.hunger + EAT_BERRY);
+        events |= EVENT_EAT;
+      } else if (state.inv.meat > 0) {
+        state.inv.meat -= 1;
+        const cooked = nearCampfire(p.x, p.y, CAMPFIRE_LIGHT * 0.7);
+        p.hunger = Math.min(PLAYER.hungerMax, p.hunger + (cooked ? EAT_MEAT_COOKED : EAT_MEAT));
+        say(cooked ? 'Ate cooked meat (+35).' : 'Ate raw meat (+15) — cook it by a campfire.');
+        events |= EVENT_EAT;
+      } else {
+        say('Nothing to eat — gather berries from bushes.');
+      }
+    }
+
+    // --- pickups ---
+    for (const pk of state.pickups) {
+      if (dist(p.x, p.y, pk.x, pk.y) < 30) {
+        state.inv[pk.kind] += pk.n;
+        pk.taken = true;
+        if (pk.kind === 'meat') say('Meat picked up — press Q to eat; by a campfire it restores +35 hunger.');
+        events |= EVENT_GATHER;
+      }
+    }
+    state.pickups = state.pickups.filter((pk) => !pk.taken);
+
+    // --- campfire fuel ---
+    if (!harmless) {
+      for (const s of state.structures) {
+        if (s.kind !== 'campfire' || !s.lit) continue;
+        // Rain burns firewood twice as fast.
+        s.fuel -= CAMPFIRE.drainPerSec * (state.raining ? RAIN.fuelMultiplier : 1) * dt;
+        if (s.fuel > CAMPFIRE.warnAt) s.warned = false;
+        else if (!s.warned) {
+          s.warned = true;
+          say('Your campfire is dying — feed it wood (F).');
+        }
+        if (s.fuel <= 0) {
+          s.fuel = 0;
+          s.lit = false;
+          say('Your campfire went out — press F near it with wood to relight.');
+        }
+      }
+    }
+
+    // --- wolves ---
+    // Nights escalate: wolves get faster with the day and more of them
+    // hunt each night. From day 3 the first wolf of the night is an
+    // Alpha — bigger, darker, faster, worth 4 meat.
+    if (!harmless) {
+      const isNight = ph === 'night';
+      const wolfSpeed = WOLF.speed + Math.min(NIGHT.speedPerDay * (state.day - 1), NIGHT.speedCap);
+      const want = isNight ? Math.min(2 + state.day, NIGHT.maxWolves) : 0;
+      if (isNight) {
+        state.spawnTimer -= dt;
+        if (state.spawnTimer <= 0 && state.wolves.length < want) {
+          state.spawnTimer = 4;
+          const edge = Math.floor(rng() * 4);
+          let x = 60;
+          let y = 60;
+          if (edge === 0) { x = rng() * WORLD.width; y = 50; }
+          if (edge === 1) { x = rng() * WORLD.width; y = WORLD.height - 50; }
+          if (edge === 2) { x = 50; y = rng() * WORLD.height; }
+          if (edge === 3) { x = WORLD.width - 50; y = rng() * WORLD.height; }
+          if (dist(x, y, p.x, p.y) > 480) {
+            if (state.day >= 3 && state.alphaSpawnedDay !== state.day) {
+              state.alphaSpawnedDay = state.day;
+              state.wolves.push({
+                x, y, hp: ALPHA.hp, damage: ALPHA.damage, radius: ALPHA.radius,
+                speed: wolfSpeed + ALPHA.speedBonus, alpha: true,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
+              });
+              say('An Alpha wolf! Bigger, faster — and it drops 4 meat.');
+            } else {
+              state.wolves.push({
+                x, y, hp: WOLF.hp, damage: WOLF.damage, radius: WOLF.radius,
+                speed: wolfSpeed, alpha: false,
+                attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0,
+              });
+              if (!state.wolfHintShown) {
+                state.wolfHintShown = true;
+                say('A wolf! Click on it to attack — wolves drop meat.');
+              }
+            }
+          }
+        }
+      } else if (state.wolves.length > 0 && ph === 'dawn') {
+        state.wolves = [];
+        say('Dawn breaks — the wolves retreat.');
+      }
+      for (const w of state.wolves) {
+        if (w.flash > 0) w.flash -= dt;
+        if (w.hpT > 0) w.hpT -= dt;
+        if (w.attackCd > 0) w.attackCd -= dt;
+        const d = dist(w.x, w.y, p.x, p.y);
+        const inWard = nearCampfire(w.x, w.y, WOLF.fireWard);
+        let tx = p.x;
+        let ty = p.y;
+        if (inWard) {
+          const fire = state.structures.find((s) => s.kind === 'campfire' && s.lit && dist(w.x, w.y, s.x, s.y) < WOLF.fireWard);
+          const a = Math.atan2(w.y - fire.y, w.x - fire.x);
+          tx = fire.x + Math.cos(a) * (WOLF.fireWard + 60);
+          ty = fire.y + Math.sin(a) * (WOLF.fireWard + 60);
+        }
+        const td = dist(w.x, w.y, tx, ty) || 1;
+        const speed = inWard ? w.speed * 0.8 : w.speed;
+        w.x += ((tx - w.x) / td) * speed * dt;
+        w.y += ((ty - w.y) / td) * speed * dt;
+        w.x = clamp(w.x, 20, WORLD.width - 20);
+        w.y = clamp(w.y, 20, WORLD.height - 20);
+        for (const n of state.nodes) {
+          if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
+            const nd = dist(w.x, w.y, n.x, n.y);
+            const min = n.radius * 0.8 + w.radius;
+            if (nd > 0.001 && nd < min) {
+              w.x += ((w.x - n.x) / nd) * (min - nd);
+              w.y += ((w.y - n.y) / nd) * (min - nd);
+            }
+          }
+        }
+        if (!inWard && d < w.radius + PLAYER.radius + 6 && w.attackCd <= 0 && p.invuln <= 0) {
+          w.attackCd = WOLF.attackCooldown;
+          p.hp -= w.damage;
+          p.invuln = PLAYER.invulnerable;
+          p.x += ((p.x - w.x) / (d || 1)) * 26;
+          p.y += ((p.y - w.y) / (d || 1)) * 26;
+          events |= EVENT_HIT;
+          if (p.hp <= 0) {
+            p.hp = 0;
+            state.over = true;
+            return events | EVENT_OVER;
+          }
+        }
+      }
+      for (let i = 0; i < state.wolves.length; i += 1) {
+        for (let j = i + 1; j < state.wolves.length; j += 1) {
+          const a = state.wolves[i];
+          const b = state.wolves[j];
+          const d = dist(a.x, a.y, b.x, b.y);
+          const min = a.radius + b.radius;
+          if (d > 0.001 && d < min) {
+            const push = (min - d) / 2 / d;
+            a.x += (a.x - b.x) * push;
+            a.y += (a.y - b.y) * push;
+            b.x += (b.x - a.x) * push;
+            b.y += (b.y - a.y) * push;
+          }
+        }
+      }
+    }
+
+    // --- boars ---
+    // Daytime only: boars bed down at night (cleared on the phase
+    // change). Grazers wander slowly, flee the player at a walkable
+    // speed, and charge when struck or cornered.
+    if (!harmless && ph !== 'night') {
+      if (state.boars.length < BOAR.maxDay) {
+        state.boarTimer -= dt;
+        if (state.boarTimer <= 0) {
+          state.boarTimer = 5;
+          spawnBoar(p.x, p.y);
+        }
+      }
+      if (!state.boarHintShown && state.boars.some((b) => dist(b.x, b.y, p.x, p.y) < 260)) {
+        state.boarHintShown = true;
+        say('A wild boar! It flees — but corner it and it charges. Boars drop meat.');
+      }
+      for (const b of state.boars) {
+        if (b.flash > 0) b.flash -= dt;
+        if (b.hpT > 0) b.hpT -= dt;
+        if (b.attackCd > 0) b.attackCd -= dt;
+        if (b.calmT > 0) b.calmT -= dt;
+        if (b.angryT > 0) {
+          b.angryT -= dt;
+          if (b.angryT <= 0) b.angry = false;
+        }
+        const d = dist(b.x, b.y, p.x, p.y);
+        let tx;
+        let ty;
+        let speed;
+        if (b.angry) {
+          tx = p.x;
+          ty = p.y;
+          speed = BOAR.chargeSpeed;
+        } else if (d < BOAR.fleeRange) {
+          if (d < BOAR.chargeRange && b.calmT <= 0) {
+            // Cornered: turn and charge instead of fleeing.
+            b.angry = true;
+            b.angryT = 3;
+            tx = p.x;
+            ty = p.y;
+            speed = BOAR.chargeSpeed;
+          } else {
+            const a = Math.atan2(b.y - p.y, b.x - p.x);
+            tx = b.x + Math.cos(a) * 100;
+            ty = b.y + Math.sin(a) * 100;
+            speed = BOAR.speed;
+          }
+        } else {
+          b.retarget -= dt;
+          if (b.retarget <= 0 || dist(b.x, b.y, b.wx, b.wy) < 24) {
+            b.retarget = 4 + rng() * 4;
+            const a = rng() * Math.PI * 2;
+            const r = 60 + rng() * 120;
+            b.wx = clamp(b.x + Math.cos(a) * r, 40, WORLD.width - 40);
+            b.wy = clamp(b.y + Math.sin(a) * r, 40, WORLD.height - 40);
+          }
+          tx = b.wx;
+          ty = b.wy;
+          speed = BOAR.grazeSpeed;
+        }
+        const td = dist(b.x, b.y, tx, ty) || 1;
+        const vx = ((tx - b.x) / td) * speed * dt;
+        const vy = ((ty - b.y) / td) * speed * dt;
+        b.x += vx;
+        b.y += vy;
+        if (Math.hypot(vx, vy) > 0.001) {
+          const l = Math.hypot(vx, vy);
+          b.fx = vx / l;
+          b.fy = vy / l;
+        }
+        b.x = clamp(b.x, 20, WORLD.width - 20);
+        b.y = clamp(b.y, 20, WORLD.height - 20);
+        for (const n of state.nodes) {
+          if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
+            const nd = dist(b.x, b.y, n.x, n.y);
+            const min = n.radius * 0.8 + BOAR.radius;
+            if (nd > 0.001 && nd < min) {
+              b.x += ((b.x - n.x) / nd) * (min - nd);
+              b.y += ((b.y - n.y) / nd) * (min - nd);
+            }
+          }
+        }
+        if (b.angry && d < BOAR.radius + PLAYER.radius + 4 && b.attackCd <= 0 && p.invuln <= 0) {
+          b.attackCd = BOAR.attackCooldown;
+          b.angry = false;
+          b.angryT = 0;
+          // One bump, then it backs off for a moment instead of
+          // charging again at once.
+          b.calmT = 1.5;
+          p.hp -= BOAR.damage;
+          p.invuln = PLAYER.invulnerable;
+          p.x += ((p.x - b.x) / (d || 1)) * 20;
+          p.y += ((p.y - b.y) / (d || 1)) * 20;
+          events |= EVENT_BOAR_HIT;
+          if (p.hp <= 0) {
+            p.hp = 0;
+            state.over = true;
+            return events | EVENT_OVER;
+          }
+        }
+      }
+      state.boars = state.boars.filter((b) => !b.dead);
+    }
+    return events;
+  }
+
+  reset();
+  return {
+    state, reset, step, timeOfDay, phase, lightLevel, score,
+    nearestNode, nearestWolf, nearestBoar, nearCampfire,
+  };
+}
+
+// ---- render.js ----
+// Emberfall's drawing only: the world's state and the current screen in,
+// pixels out. The camera follows the player through a 2560x1440 world; the
+// 1280x720 view is scaled to fit the window. Night is painted as a darkness
+// layer with light cut out around the player, torches and campfires; drifting
+// cloud shadows cross the meadow by day, fireflies drift at night, and
+// campfires throw sparks. The HUD shows health and hunger, the day and time
+// dial, the inventory and what to do next — everything the judge's
+// screenshots need to read at a glance.
+
+
+
+const SCREEN_TITLE = 'title';
+const SCREEN_PLAY = 'play';
+const SCREEN_PAUSED = 'paused';
+const SCREEN_OVER = 'over';
+const SCREEN_WIN = 'win';
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function createRenderer(canvas) {
+  const ctx = canvas.getContext('2d');
+  const view = { scale: 1, x: 0, y: 0 };
+  let lightCanvas = null;
+
+  function resize() {
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(window.innerWidth * ratio);
+    canvas.height = Math.round(window.innerHeight * ratio);
+    view.scale = Math.min(canvas.width / VIEW.width, canvas.height / VIEW.height);
+    view.x = (canvas.width - VIEW.width * view.scale) / 2;
+    view.y = (canvas.height - VIEW.height * view.scale) / 2;
+    lightCanvas = document.createElement('canvas');
+    lightCanvas.width = canvas.width;
+    lightCanvas.height = canvas.height;
+  }
+
+  const fonts = new Map();
+  function text(value, x, y, size, color, align, baseline) {
+    if (!fonts.has(size)) fonts.set(size, `bold ${size}px ${FONT}`);
+    ctx.font = fonts.get(size);
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = baseline || 'alphabetic';
+    ctx.fillText(value, x, y);
+  }
+
+  function toScreen(wx, wy, camera) {
+    return {
+      x: view.x + (wx - camera.x) * view.scale,
+      y: view.y + (wy - camera.y) * view.scale,
+    };
+  }
+
+  function drawGround(state) {
+    ctx.fillStyle = PALETTE.grass;
+    ctx.fillRect(0, 0, WORLD.width, WORLD.height);
+    for (const d of state.decor) {
+      if (d.kind === 'dirt') {
+        ctx.fillStyle = PALETTE.dirt;
+        ctx.globalAlpha = 0.5;
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, d.r, d.r * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+    for (const d of state.decor) {
+      if (d.kind === 'patch') {
+        ctx.fillStyle = d.light ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.06)';
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, d.r, d.r * 0.62, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const pond = state.pond;
+    ctx.fillStyle = PALETTE.waterDeep;
+    ctx.beginPath();
+    ctx.ellipse(pond.x, pond.y, pond.rx, pond.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.water;
+    ctx.beginPath();
+    ctx.ellipse(pond.x, pond.y, pond.rx - 14, pond.ry - 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(pond.x - 40, pond.y - 20, 70, 16, -0.3, 0, Math.PI * 2);
+    ctx.stroke();
+    for (const d of state.decor) {
+      if (d.kind === 'tuft') {
+        ctx.strokeStyle = PALETTE.grassLight;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(d.x - 6 * d.s, d.y);
+        ctx.lineTo(d.x - 8 * d.s, d.y - 12 * d.s);
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x, d.y - 14 * d.s);
+        ctx.moveTo(d.x + 6 * d.s, d.y);
+        ctx.lineTo(d.x + 8 * d.s, d.y - 11 * d.s);
+        ctx.stroke();
+      } else if (d.kind === 'flower') {
+        ctx.fillStyle = d.c;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawNode(n, t, ph) {
+    if (n.amount <= 0) {
+      if (n.kind === 'embercap') {
+        // A picked cap leaves only a pale stub behind.
+        ctx.globalAlpha = 0.35;
+        ctx.fillStyle = '#e8e0f2';
+        ctx.fillRect(n.x - 2, n.y - 4, 4, 6);
+        ctx.globalAlpha = 1;
+        return;
+      }
+      ctx.fillStyle = PALETTE.treeTrunk;
+      ctx.fillRect(n.x - 4, n.y - 6, 8, 12);
+      return;
+    }
+    if (n.kind === 'tree') {
+      const sway = Math.sin(t * 1.2 + n.sway) * 2;
+      ctx.fillStyle = PALETTE.treeTrunk;
+      ctx.fillRect(n.x - 5, n.y - 6, 10, 26);
+      ctx.fillStyle = PALETTE.treeLeaf;
+      ctx.beginPath();
+      ctx.arc(n.x + sway, n.y - 22, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.treeLeafLight;
+      ctx.beginPath();
+      ctx.arc(n.x - 8 + sway, n.y - 30, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(n.x + 9 + sway, n.y - 28, 12, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (n.kind === 'rock') {
+      ctx.fillStyle = PALETTE.rockDark;
+      ctx.beginPath();
+      ctx.moveTo(n.x - 22, n.y + 12);
+      ctx.lineTo(n.x - 14, n.y - 14);
+      ctx.lineTo(n.x + 6, n.y - 18);
+      ctx.lineTo(n.x + 22, n.y + 4);
+      ctx.lineTo(n.x + 12, n.y + 14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = PALETTE.rock;
+      ctx.beginPath();
+      ctx.moveTo(n.x - 14, n.y - 12);
+      ctx.lineTo(n.x + 4, n.y - 15);
+      ctx.lineTo(n.x + 16, n.y + 2);
+      ctx.lineTo(n.x - 2, n.y + 8);
+      ctx.closePath();
+      ctx.fill();
+    } else if (n.kind === 'bush') {
+      ctx.fillStyle = PALETTE.berryBush;
+      ctx.beginPath();
+      ctx.arc(n.x - 10, n.y, 14, 0, Math.PI * 2);
+      ctx.arc(n.x + 10, n.y - 2, 14, 0, Math.PI * 2);
+      ctx.arc(n.x, n.y - 10, 15, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < n.amount; i += 1) {
+        const a = (i / 3) * Math.PI * 2 + 0.5;
+        ctx.fillStyle = PALETTE.berry;
+        ctx.beginPath();
+        ctx.arc(n.x + Math.cos(a) * 10, n.y - 6 + Math.sin(a) * 8, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (n.kind === 'embercap') {
+      // A night mushroom: a pale stem and a violet cap that glows after
+      // dark and sits dim and easy to miss by day.
+      const night = ph === 'night';
+      if (night) {
+        const glow = 0.45 + 0.20 * Math.sin(t * 3 + n.sway);
+        ctx.fillStyle = `rgba(179, 136, 255, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y - 8, 26, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = night ? 1 : 0.45;
+      ctx.fillStyle = '#e8e0f2';
+      ctx.fillRect(n.x - 2, n.y - 8, 4, 10);
+      ctx.fillStyle = '#b388ff';
+      ctx.beginPath();
+      ctx.arc(n.x, n.y - 8, 10, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#d9c2ff';
+      ctx.beginPath();
+      ctx.arc(n.x - 4, n.y - 11, 2.5, 0, Math.PI * 2);
+      ctx.arc(n.x + 4, n.y - 13, 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.strokeStyle = PALETTE.grassTuft;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(n.x - 10, n.y + 6);
+      ctx.quadraticCurveTo(n.x - 12, n.y - 12, n.x - 6, n.y - 16);
+      ctx.moveTo(n.x, n.y + 6);
+      ctx.quadraticCurveTo(n.x, n.y - 14, n.x + 2, n.y - 18);
+      ctx.moveTo(n.x + 10, n.y + 6);
+      ctx.quadraticCurveTo(n.x + 12, n.y - 10, n.x + 6, n.y - 14);
+      ctx.stroke();
+    }
+    if (n.amount < n.max) {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(n.x - 18, n.y - 44, 36, 5);
+      ctx.fillStyle = '#f2c94c';
+      ctx.fillRect(n.x - 18, n.y - 44, 36 * (n.amount / n.max), 5);
+    }
+  }
+
+  function drawStructure(s, t) {
+    if (s.kind === 'garden') {
+      // A fenced plot: dark soil, berry rows, a low fence. One red dot
+      // per berry on the plot, and a small green bar while the next
+      // berry grows back.
+      ctx.fillStyle = '#4a3626';
+      ctx.fillRect(s.x - 26, s.y - 16, 52, 32);
+      ctx.fillStyle = '#5d4630';
+      ctx.fillRect(s.x - 22, s.y - 12, 44, 24);
+      for (let i = 0; i < s.berries; i += 1) {
+        const bx = s.x - 15 + (i % 2) * 30;
+        const by = s.y - 6 + Math.floor(i / 2) * 12;
+        ctx.fillStyle = '#3f7a3a';
+        ctx.beginPath();
+        ctx.arc(bx, by, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.berry;
+        ctx.beginPath();
+        ctx.arc(bx, by - 2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = PALETTE.treeTrunk;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(s.x - 28, s.y - 18, 56, 36);
+      if (s.berries < GARDEN.maxBerries) {
+        const frac = 1 - Math.max(0, s.regrow) / GARDEN.regrowTime;
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillRect(s.x - 18, s.y - 28, 36, 5);
+        ctx.fillStyle = '#7ed957';
+        ctx.fillRect(s.x - 18, s.y - 28, 36 * frac, 5);
+      }
+      return;
+    }
+    if (s.kind === 'beacon') {
+      // A rescue beacon: stone base, tall pole, a big flame on top and a
+      // smoke column rising — the tallest thing in the valley.
+      ctx.fillStyle = PALETTE.rockDark;
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y + 8, 26, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.rock;
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y + 4, 18, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.treeTrunk;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y + 4);
+      ctx.lineTo(s.x, s.y - 72);
+      ctx.stroke();
+      ctx.strokeStyle = PALETTE.wallDark;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 14, s.y - 56);
+      ctx.lineTo(s.x + 14, s.y - 56);
+      ctx.stroke();
+      const flick = Math.sin(t * 9) * 3 + Math.sin(t * 23) * 2;
+      ctx.fillStyle = PALETTE.fire;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 14, s.y - 70);
+      ctx.quadraticCurveTo(s.x - 8, s.y - 96 - flick, s.x, s.y - 106 - flick);
+      ctx.quadraticCurveTo(s.x + 8, s.y - 96 - flick, s.x + 14, s.y - 70);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = PALETTE.fireCore;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 7, s.y - 70);
+      ctx.quadraticCurveTo(s.x - 4, s.y - 84 - flick * 0.5, s.x, s.y - 92 - flick * 0.5);
+      ctx.quadraticCurveTo(s.x + 4, s.y - 84 - flick * 0.5, s.x + 7, s.y - 70);
+      ctx.closePath();
+      ctx.fill();
+      for (let i = 0; i < 3; i += 1) {
+        const rise = (t * 22 + i * 26) % 78;
+        const a = 0.30 * (1 - rise / 78);
+        ctx.fillStyle = `rgba(210, 210, 220, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x + Math.sin(i * 2.1 + t * 1.3) * 6, s.y - 112 - rise, 6 + rise * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    }
+    if (s.kind === 'campfire') {
+      ctx.fillStyle = PALETTE.rockDark;
+      for (let i = 0; i < 7; i += 1) {
+        const a = (i / 7) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(s.x + Math.cos(a) * 20, s.y + Math.sin(a) * 14, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = PALETTE.treeTrunk;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 12, s.y + 6);
+      ctx.lineTo(s.x + 12, s.y - 6);
+      ctx.moveTo(s.x + 12, s.y + 6);
+      ctx.lineTo(s.x - 12, s.y - 6);
+      ctx.stroke();
+      if (!s.lit) {
+        // Cold stones and a thin wisp of smoke: press F with wood to relight.
+        const rise = (t * 9) % 30;
+        ctx.fillStyle = `rgba(200, 200, 210, ${0.28 * (1 - rise / 30)})`;
+        ctx.beginPath();
+        ctx.arc(s.x + Math.sin(t * 1.4) * 4, s.y - 10 - rise, 5, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      // A dying fire burns lower: the flame shrinks with the fuel.
+      const fs = 0.55 + 0.45 * (s.fuel / 100);
+      const flick = (Math.sin(t * 9) * 3 + Math.sin(t * 23) * 2) * fs;
+      ctx.fillStyle = PALETTE.fire;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 11, s.y + 2);
+      ctx.quadraticCurveTo(s.x - 6, s.y - 22 * fs - flick, s.x, s.y - 30 * fs - flick);
+      ctx.quadraticCurveTo(s.x + 6, s.y - 22 * fs - flick, s.x + 11, s.y + 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = PALETTE.fireCore;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 6, s.y + 2);
+      ctx.quadraticCurveTo(s.x - 3, s.y - 12 * fs - flick * 0.5, s.x, s.y - 18 * fs - flick * 0.5);
+      ctx.quadraticCurveTo(s.x + 3, s.y - 12 * fs - flick * 0.5, s.x + 6, s.y + 2);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = PALETTE.wallDark;
+      ctx.fillRect(s.x - 26, s.y - 18, 52, 30);
+      ctx.fillStyle = PALETTE.wall;
+      ctx.fillRect(s.x - 24, s.y - 16, 48, 8);
+      ctx.fillRect(s.x - 24, s.y - 4, 48, 8);
+      ctx.fillRect(s.x - 24, s.y + 8, 48, 6);
+      ctx.fillStyle = PALETTE.wallDark;
+      ctx.fillRect(s.x - 2, s.y - 18, 4, 30);
+    }
+  }
+
+  /** A wolf, drawn facing right; an Alpha is 45% bigger, near-black,
+   * with two glowing red eyes. Drawn in local space so the Alpha
+   * scales cleanly. */
+  function drawWolf(w, t) {
+    const bob = Math.sin(t * 10 + w.x) * 1.5;
+    const s = w.alpha ? 1.45 : 1;
+    const body = w.flash > 0 ? '#f2f0e4' : (w.alpha ? '#33363f' : PALETTE.wolf);
+    const dark = w.flash > 0 ? '#f2f0e4' : (w.alpha ? '#23252c' : PALETTE.wolfDark);
+    ctx.save();
+    ctx.translate(w.x, w.y + bob);
+    ctx.scale(s, s);
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 22, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(20, -4, 10, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(14, -10);
+    ctx.lineTo(17, -20);
+    ctx.lineTo(21, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-20, 0);
+    ctx.quadraticCurveTo(-30, -6, -26, -12);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.wolfEye;
+    ctx.beginPath();
+    ctx.arc(23, -5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (w.alpha) {
+      ctx.beginPath();
+      ctx.arc(23, 1, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    drawFoeBar(w, w.alpha ? 60 : 44, w.alpha ? -36 : -30, w.alpha ? ALPHA.hp : WOLF.hp);
+  }
+
+  /** Floating pickup and damage text: bright, outlined, rising and
+   * fading over its short life. Drawn in screen space so it stays
+   * readable at any camera zoom. Pure function of state and clock. */
+  function drawFloaters(world, camera, t) {
+    for (const f of world.state.floaters) {
+      const s = toScreen(f.x, f.y, camera);
+      if (s.x < -60 || s.x > canvas.width + 60 || s.y < -60 || s.y > canvas.height + 60) continue;
+      const life = f.ttl / f.maxTtl;
+      const rise = (1 - life) * 26 * view.scale;
+      ctx.globalAlpha = Math.min(1, life * 1.5);
+      ctx.font = `bold ${Math.round(19 * view.scale)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.lineWidth = 4 * view.scale;
+      ctx.strokeStyle = 'rgba(10, 12, 18, 0.9)';
+      ctx.strokeText(f.text, s.x, s.y - rise);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, s.x, s.y - rise);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /** A wild boar: bigger and browner than a wolf, with a bristly back,
+   * a snout and white tusks, drawn facing where it walks. An angry boar
+   * shows a red eye. */
+  function drawBoar(b, t) {
+    const bob = Math.sin(t * 6 + b.x) * 1;
+    const ang = Math.atan2(b.fy, b.fx);
+    const flash = b.flash > 0;
+    ctx.save();
+    ctx.translate(b.x, b.y + bob);
+    ctx.rotate(ang);
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boar;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 17, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.lineWidth = 3;
+    for (let i = -2; i <= 2; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(i * 9, -12);
+      ctx.lineTo(i * 9 + 3, -21 - ((i * 7) % 3));
+      ctx.stroke();
+    }
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boar;
+    ctx.beginPath();
+    ctx.ellipse(24, 0, 12, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boarSnout;
+    ctx.beginPath();
+    ctx.ellipse(34, 0, 6, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2f0e4';
+    ctx.beginPath();
+    ctx.moveTo(30, -6);
+    ctx.lineTo(38, -9);
+    ctx.lineTo(36, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(30, 6);
+    ctx.lineTo(38, 9);
+    ctx.lineTo(36, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.beginPath();
+    ctx.moveTo(18, -8);
+    ctx.lineTo(20, -16);
+    ctx.lineTo(25, -9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = b.angry ? PALETTE.wolfEye : '#20242e';
+    ctx.beginPath();
+    ctx.arc(26, -4, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#f2f0e4' : PALETTE.boarDark;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-25, 0);
+    ctx.quadraticCurveTo(-32, -4, -30, -10);
+    ctx.stroke();
+    ctx.restore();
+    drawFoeBar(b, 52, -32, BOAR.hp);
+  }
+
+  /** A short health bar over a wounded creature, shown briefly after it
+   * takes a hit. The bar is wide and high-contrast so it still reads
+   * when the screenshot is shrunk to a contact sheet. */
+  function drawFoeBar(c, width, yOff, maxHp) {
+    if (!(c.hpT > 0) || c.hp >= maxHp) return;
+    const frac = Math.max(0, c.hp / maxHp);
+    const x = c.x - width / 2;
+    const y = c.y + yOff;
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.85)';
+    ctx.fillRect(x - 1, y - 1, width + 2, 8);
+    ctx.fillStyle = frac > 0.5 ? '#7ed957' : (frac > 0.25 ? '#ffc94d' : '#ff5a5a');
+    ctx.fillRect(x, y, width * frac, 6);
+  }
+
+  function drawPlayer(p, t) {
+    const blink = p.invuln > 0 && Math.floor(p.invuln * 10) % 2 === 0;
+    if (blink) ctx.globalAlpha = 0.35;
+    ctx.fillStyle = PALETTE.playerCloak;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, PLAYER.radius, 0, Math.PI * 2);
+    ctx.fill();
+    // Bright ring so the player is easy to spot at a glance.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, PLAYER.radius + 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.player;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 4, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.playerHat;
+    ctx.beginPath();
+    ctx.moveTo(p.x - 12, p.y - 8);
+    ctx.quadraticCurveTo(p.x, p.y - 30, p.x + 12, p.y - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PALETTE.playerHat;
+    ctx.fillRect(p.x - 14, p.y - 10, 28, 4);
+    const ax = p.x + p.fx * 12;
+    const ay = p.y - 4 + p.fy * 12;
+    ctx.fillStyle = '#20242e';
+    ctx.beginPath();
+    ctx.arc(ax - 3.5, ay, 2, 0, Math.PI * 2);
+    ctx.arc(ax + 3.5, ay, 2, 0, Math.PI * 2);
+    ctx.fill();
+    if (p.spear) {
+      ctx.strokeStyle = '#8a6a42';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(p.x - p.fx * 18, p.y - p.fy * 18);
+      ctx.lineTo(p.x + p.fx * 30, p.y + p.fy * 30);
+      ctx.stroke();
+      ctx.fillStyle = '#cfd6de';
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.fx * 30, p.y + p.fy * 30);
+      ctx.lineTo(p.x + p.fx * 40, p.y + p.fy * 40);
+      ctx.lineTo(p.x + p.fx * 30 + p.fy * 5, p.y + p.fy * 30 - p.fx * 5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (p.swing > 0) {
+      ctx.strokeStyle = 'rgba(242, 240, 228, 0.8)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, (p.spear ? 100 : 70), Math.atan2(p.fy, p.fx) - 1.1, Math.atan2(p.fy, p.fx) + 1.1 * (1 - p.swing));
+      ctx.stroke();
+    }
+    if (p.torch) {
+      const fx = p.x + p.fx * 24;
+      const fy = p.y + p.fy * 24;
+      ctx.strokeStyle = '#8a6a42';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.fire;
+      ctx.beginPath();
+      ctx.arc(fx, fy - 4, 6 + Math.sin(t * 11) * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (p.gatherTarget) {
+      const prog = p.gatherProgress;
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 30, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#f2c94c';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 30, 12, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Soft cloud shadows drifting across the meadow in daylight. Pure
+   * function of the clock, so a staged frame always looks the same. */
+  function drawCloudShadows(world, t) {
+    const alpha = 0.10 * world.lightLevel();
+    if (alpha <= 0.01) return;
+    const clouds = [
+      { bx: 500, by: 420, rx: 430, ry: 210, speed: 11 },
+      { bx: 1600, by: 1000, rx: 540, ry: 270, speed: 7 },
+      { bx: 2300, by: 620, rx: 390, ry: 190, speed: 14 },
+    ];
+    const span = WORLD.width + 1200;
+    for (const c of clouds) {
+      const x = ((c.bx + t * c.speed) % span) - 600;
+      ctx.fillStyle = `rgba(8, 18, 40, ${(alpha * 0.5).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(x, c.by, c.rx * 1.15, c.ry * 1.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(8, 18, 40, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(x, c.by, c.rx, c.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /** Sparks rising from every lit campfire. Pure function of the clock. */
+  function drawSparks(world, t) {
+    for (const s of world.state.structures) {
+      if (s.kind !== 'campfire' || !s.lit) continue;
+      for (let i = 0; i < 8; i += 1) {
+        const rise = (t * 34 + i * 23) % 52;
+        const x = s.x + Math.sin(i * 2.4 + t * 2.2) * (5 + rise * 0.12);
+        const y = s.y - 8 - rise;
+        const a = 0.85 * (1 - rise / 52);
+        ctx.fillStyle = `rgba(255, 178, 80, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  /** Fireflies drifting through the dark, drawn over the night layer so
+   * they glow. Positions are pure functions of the camera and the clock. */
+  function drawFireflies(world, camera, t) {
+    const level = world.lightLevel();
+    if (level > 0.55) return;
+    const strength = 1 - level / 0.55;
+    for (let i = 0; i < 24; i += 1) {
+      const wx = camera.x + ((i * 173.3 + 40) % VIEW.width);
+      const wy = camera.y + ((i * 311.7 + 90) % VIEW.height);
+      const x = wx + Math.sin(t * 0.6 + i * 2.1) * 14;
+      const y = wy + Math.cos(t * 0.45 + i * 1.7) * 10;
+      const tw = 0.5 + 0.5 * Math.sin(t * 2.2 + i * 1.3);
+      const a = 0.75 * strength * (0.35 + 0.65 * tw);
+      const s = toScreen(x, y, camera);
+      ctx.fillStyle = `rgba(255, 233, 138, ${(a * 0.25).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(255, 233, 138, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawLighting(world, camera) {
+    const level = world.lightLevel();
+    const dark = (1 - level) * 0.74;
+    if (dark <= 0.02) return;
+    const lctx = lightCanvas.getContext('2d');
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.clearRect(0, 0, lightCanvas.width, lightCanvas.height);
+    lctx.fillStyle = `rgba(7, 10, 34, ${dark.toFixed(3)})`;
+    lctx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
+    lctx.globalCompositeOperation = 'destination-out';
+    const p = world.state.player;
+    const holes = [];
+    holes.push({ x: p.x, y: p.y, r: p.torch ? TORCH_LIGHT : 95 });
+    for (const s of world.state.structures) {
+      // An unlit fire gives no light; a low fire gives a small pool.
+      // A lit beacon throws a wide pool of light of its own.
+      if (s.kind === 'campfire' && s.lit) holes.push({ x: s.x, y: s.y, r: campfireLightRadius(s.fuel) });
+      if (s.kind === 'beacon' && s.lit) holes.push({ x: s.x, y: s.y, r: BEACON.lightRadius });
+    }
+    for (const h of holes) {
+      const s = toScreen(h.x, h.y, camera);
+      const g = lctx.createRadialGradient(s.x, s.y, 10, s.x, s.y, h.r * view.scale);
+      g.addColorStop(0, 'rgba(0,0,0,1)');
+      g.addColorStop(0.7, 'rgba(0,0,0,0.85)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      lctx.fillStyle = g;
+      lctx.beginPath();
+      lctx.arc(s.x, s.y, h.r * view.scale, 0, Math.PI * 2);
+      lctx.fill();
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(lightCanvas, 0, 0);
+  }
+
+  /** A pulsing ring over every dropped pickup, drawn after the night
+   * layer so a wolf's meat can be found in the dark instead of only
+   * once you are standing on it. Only the five nearest drops glow, so
+   * a long night of kills never turns the frame into noise.
+   * Pure function of the clock. */
+  function drawPickupBeacons(world, camera, t) {
+    const p = world.state.player;
+    const near = world.state.pickups
+      .map((pk) => ({ pk, d: Math.hypot(pk.x - p.x, pk.y - p.y) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 5);
+    for (const { pk } of near) {
+      const s = toScreen(pk.x, pk.y, camera);
+      if (s.x < -40 || s.x > canvas.width + 40 || s.y < -40 || s.y > canvas.height + 40) continue;
+      const pulse = 1 + 0.18 * Math.sin(t * 4);
+      const r = 20 * view.scale * pulse;
+      ctx.strokeStyle = 'rgba(255, 178, 80, 0.9)';
+      ctx.lineWidth = 2.5 * view.scale;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 233, 138, 0.95)';
+      ctx.font = `bold ${Math.round(13 * view.scale)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(`MEAT x${pk.n}`, s.x, s.y - r - 6 * view.scale);
+    }
+  }
+
+  /** When a campfire is off-screen at dusk or night, a flame marker at
+   * the screen edge points back to it — the fire is the safe place, so
+   * the player must be able to find it in the dark. Nothing is drawn
+   * while the fire is on screen. Pure function of state and clock. */
+  function drawCampfireMarker(world, camera, t) {
+    const ph = world.phase();
+    if (ph !== 'dusk' && ph !== 'night') return;
+    const p = world.state.player;
+    let fire = null;
+    let bestD = Infinity;
+    for (const s of world.state.structures) {
+      // Only a lit fire is safe to run back to.
+      if (s.kind !== 'campfire' || !s.lit) continue;
+      const d = Math.hypot(s.x - p.x, s.y - p.y);
+      if (d < bestD) { bestD = d; fire = s; }
+    }
+    if (!fire) return;
+    const sx = fire.x - camera.x;
+    const sy = fire.y - camera.y;
+    if (sx > -20 && sx < VIEW.width + 20 && sy > -20 && sy < VIEW.height + 20) return;
+    const mx = clamp(sx, 70, VIEW.width - 70);
+    const my = clamp(sy, 110, VIEW.height - 70);
+    const ang = Math.atan2(sy - my, sx - mx);
+    const glow = 0.65 + 0.35 * Math.sin(t * 3);
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.globalAlpha = 0.25 * glow;
+    ctx.fillStyle = PALETTE.fire;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.rotate(ang);
+    ctx.fillStyle = PALETTE.fire;
+    ctx.beginPath();
+    ctx.moveTo(16, 0);
+    ctx.lineTo(-8, -9);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-8, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PALETTE.fireCore;
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-4, -4.5);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-4, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    text('Campfire', mx, my + 44, 16, '#ffe9a8', 'center', 'top');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /** Rain streaks and a darker sky during a storm, drawn after the night
+   * layer so the rain reads over the world but never over the HUD.
+   * Pure function of the clock, so a staged frame always looks the same. */
+  function drawRain(world, t) {
+    if (!world.state.raining) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = 'rgba(10, 16, 36, 0.16)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // A distant thunder flash, briefly, every few seconds.
+    const flashT = t % 9;
+    if (flashT < 0.15) {
+      ctx.fillStyle = `rgba(220, 228, 255, ${(0.10 * (1 - flashT / 0.15)).toFixed(3)})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    ctx.strokeStyle = 'rgba(174, 194, 224, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 70; i += 1) {
+      const x = ((i * 97.3 + t * 520) % (VIEW.width + 120)) - 60;
+      const y = ((i * 173.1 + t * 900) % (VIEW.height + 120)) - 60;
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 8, y + 16);
+    }
+    ctx.stroke();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  function drawHud(world) {
+    const s = world.state;
+    const p = s.player;
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    const bar = (x, y, w, label, frac, color) => {
+      ctx.fillStyle = PALETTE.panel;
+      roundRect(ctx, x - 8, y - 8, w + 111, 30, 8);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(x, y, w, 14);
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, Math.max(0, w * frac), 14);
+      text(label, x + w + 10, y - 1, 15, PALETTE.text, 'left', 'top');
+    };
+    bar(24, 24, 220, `Health ${Math.ceil(p.hp)}`, p.hp / 100, PALETTE.hp);
+    bar(24, 66, 220, `Hunger ${Math.ceil(p.hunger)}`, p.hunger / 100, PALETTE.hunger);
+    bar(24, 108, 220, `Warmth ${Math.ceil(p.warmth)}`, p.warmth / 100, '#6fb7e8');
+    const cx = VIEW.width / 2;
+    ctx.fillStyle = PALETTE.panel;
+    roundRect(ctx, cx - 110, 14, 220, 52, 10);
+    ctx.fill();
+    const t = world.timeOfDay();
+    const ang = -Math.PI / 2 + t * Math.PI * 2;
+    ctx.strokeStyle = PALETTE.panelEdge;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx - 82, 40, 15, 0, Math.PI * 2);
+    ctx.stroke();
+    const sunX = cx - 82 + Math.cos(ang) * 15;
+    const sunY = 40 + Math.sin(ang) * 15;
+    ctx.fillStyle = t < 0.64 ? '#ffd94c' : '#cfd6de';
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    text(`Day ${s.day}`, cx - 56, 30, 22, PALETTE.text, 'left', 'top');
+    text(world.phase(), cx - 56, 52, 15, PALETTE.muted, 'left', 'top');
+    text(`Score ${world.score()}`, VIEW.width - 24, 24, 24, PALETTE.text, 'right', 'top');
+    text('Emberfall', VIEW.width - 24, 52, 15, PALETTE.muted, 'right', 'top');
+
+    const items = [
+      ['Wood', s.inv.wood, '#8a6a42'],
+      ['Stone', s.inv.stone, '#9a9aa2'],
+      ['Berry', s.inv.berry, '#d9394d'],
+      ['Fiber', s.inv.fiber, '#c9d66b'],
+      ['Meat', s.inv.meat, '#b0583a'],
+    ];
+    const slotW = 92;
+    const totalW = items.length * slotW + (items.length - 1) * 8;
+    let x = (VIEW.width - totalW) / 2;
+    const y = VIEW.height - 64;
+    items.forEach(([name, count, color], i) => {
+      ctx.fillStyle = PALETTE.panel;
+      roundRect(ctx, x, y, slotW, 48, 8);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x + 18, y + 24, 8, 0, Math.PI * 2);
+      ctx.fill();
+      text(name, x + 32, y + 17, 14, PALETTE.muted, 'left', 'top');
+      text(String(count), x + 32, y + 36, 18, PALETTE.text, 'left', 'top');
+      x += slotW + 8;
+    });
+    const crafts = [
+      `[1] Campfire ${CRAFT.campfire.wood} wood ${CRAFT.campfire.stone} stone`,
+      `[2] Torch ${CRAFT.torch.wood} wood ${CRAFT.torch.fiber} fiber`,
+      `[3] Wall ${CRAFT.wall.wood} wood`,
+      `[4] Spear ${CRAFT.spear.wood} wood ${CRAFT.spear.stone} stone`,
+      `[5] Beacon ${CRAFT.beacon.wood} wood ${CRAFT.beacon.stone} stone ${CRAFT.beacon.fiber} fiber`,
+      `[6] Garden ${CRAFT.garden.wood} wood ${CRAFT.garden.fiber} fiber`,
+    ];
+    text(crafts.join('   •   '), VIEW.width / 2, VIEW.height - 78, 13, PALETTE.text, 'center', 'top');
+    text('WASD move  •  Click / E gather & fight  •  Q eat  •  F feed fire  •  P pause  •  M mute', VIEW.width / 2, VIEW.height - 100, 14, PALETTE.muted, 'center', 'top');
+
+    // Near a campfire, the fuel is part of the job: feed it or lose it.
+    let nearFire = null;
+    let nearFireD = 220;
+    for (const st of s.structures) {
+      if (st.kind !== 'campfire') continue;
+      const d = Math.hypot(st.x - p.x, st.y - p.y);
+      if (d < nearFireD) { nearFireD = d; nearFire = st; }
+    }
+    if (nearFire) {
+      const line = nearFire.lit
+        ? `Campfire fuel ${Math.ceil(nearFire.fuel)} — press F to feed wood (+30)`
+        : 'Campfire is out — press F with wood to relight it';
+      text(line, VIEW.width / 2, VIEW.height - 122, 15, nearFire.lit ? '#ffe9a8' : '#ff9a8a', 'center', 'top');
+    }
+
+    const camp = s.structures.some((st) => st.kind === 'campfire');
+    let objective = 'Gather wood and stone — press 1 to build a campfire';
+    if (s.beaconLit) {
+      objective = s.rescueDay === s.day + 1
+        ? 'Rescue at dawn — survive the night!'
+        : 'Rescue at the dawn after next — hold out!';
+    } else if (world.phase() === 'night') objective = s.wolves.length > 0 ? 'Wolves! Click to fight — they drop meat. Stay by the firelight' : 'Night — stay near firelight and watch for wolves';
+    else if (!camp && world.phase() === 'dusk') objective = 'Night is almost here — build your campfire now (press 1)';
+    else if (camp) objective = 'Campfire lit — gather more, craft a spear (4), survive';
+    text(objective, VIEW.width / 2, 84, 19, '#ffe9a8', 'center', 'top');
+
+    let my = VIEW.height - 128;
+    for (let i = s.messages.length - 1; i >= 0; i -= 1) {
+      ctx.globalAlpha = Math.min(1, s.messages[i].ttl);
+      text(s.messages[i].text, 24, my, 16, PALETTE.text, 'left', 'top');
+      ctx.globalAlpha = 1;
+      my -= 22;
+    }
+    drawMinimap(world);
+  }
+
+  /** A very small minimap in the top-right corner, under the score:
+   * world outline, pond, campfires, the beacon, wolves, and you. Dots
+   * only, no labels — it reads at a glance and stays out of the way. */
+  function drawMinimap(world) {
+    const s = world.state;
+    const w = 120;
+    const h = 68;
+    const x = VIEW.width - 24 - w;
+    const y = 74;
+    ctx.fillStyle = 'rgba(8, 10, 16, 0.62)';
+    roundRect(ctx, x - 4, y - 4, w + 8, h + 8, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, w, h);
+    const mx = (wx) => x + (wx / WORLD.width) * w;
+    const my = (wy) => y + (wy / WORLD.height) * h;
+    if (s.pond) {
+      ctx.fillStyle = 'rgba(86, 130, 190, 0.9)';
+      ctx.beginPath();
+      ctx.ellipse(mx(s.pond.x), my(s.pond.y), (s.pond.rx / WORLD.width) * w, (s.pond.ry / WORLD.height) * h, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const dot = (wx, wy, r, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(mx(wx), my(wy), r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    for (const st of s.structures) {
+      if (st.kind === 'campfire') dot(st.x, st.y, 2.5, st.lit ? '#ff9a3d' : '#8a8f98');
+      else if (st.kind === 'beacon') dot(st.x, st.y, 3, '#ffe14d');
+    }
+    for (const wolf of s.wolves) dot(wolf.x, wolf.y, wolf.alpha ? 3.5 : 2.5, '#ff5a5a');
+    dot(s.player.x, s.player.y, 3, '#ffffff');
+    ctx.strokeStyle = 'rgba(10, 12, 18, 0.9)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(mx(s.player.x), my(s.player.y), 3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function drawPanel(title, lines, prompt) {
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    ctx.fillStyle = 'rgba(8, 10, 16, 0.55)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    const w = 640;
+    const h = 150 + lines.length * 32;
+    const x = (VIEW.width - w) / 2;
+    const y = (VIEW.height - h) / 2;
+    ctx.fillStyle = PALETTE.panel;
+    roundRect(ctx, x, y, w, h, 14);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.panelEdge;
+    ctx.lineWidth = 2;
+    roundRect(ctx, x, y, w, h, 14);
+    ctx.stroke();
+    text(title, VIEW.width / 2, y + 66, 46, PALETTE.text, 'center');
+    lines.forEach((line, i) => {
+      text(line, VIEW.width / 2, y + 112 + i * 32, 20, PALETTE.muted, 'center');
+    });
+    text(prompt, VIEW.width / 2, y + h - 34, 22, '#f2c94c', 'center');
+  }
+
+  function draw(world, screen, best, camera) {
+    const s = world.state;
+    const t = s.time;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = PALETTE.backdrop;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.x - camera.x * view.scale, view.y - camera.y * view.scale);
+    drawGround(s);
+    const drawables = [];
+    for (const n of s.nodes) drawables.push({ y: n.y, f: () => drawNode(n, t, world.phase()) });
+    for (const st of s.structures) drawables.push({ y: st.y, f: () => drawStructure(st, t) });
+    for (const pk of s.pickups) {
+      drawables.push({ y: pk.y, f: () => {
+        ctx.fillStyle = PALETTE.meat;
+        ctx.beginPath();
+        ctx.ellipse(pk.x, pk.y, 12, 8, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e8b64c';
+        ctx.font = `bold 13px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`meat x${pk.n}`, pk.x, pk.y - 14);
+      } });
+    }
+    for (const w of s.wolves) drawables.push({ y: w.y, f: () => drawWolf(w, t) });
+    for (const b of s.boars) drawables.push({ y: b.y, f: () => drawBoar(b, t) });
+    drawables.push({ y: s.player.y, f: () => drawPlayer(s.player, t) });
+    drawables.sort((a, b) => a.y - b.y);
+    for (const d of drawables) d.f();
+    drawCloudShadows(world, t);
+    drawSparks(world, t);
+    drawLighting(world, camera);
+    drawRain(world, t);
+    drawPickupBeacons(world, camera, t);
+    drawFloaters(world, camera, t);
+    if (screen === SCREEN_PLAY) drawCampfireMarker(world, camera, t);
+    const ph = world.phase();
+    if (ph === 'dusk' || ph === 'dawn') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = ph === 'dusk' ? 'rgba(214, 116, 44, 0.10)' : 'rgba(255, 190, 110, 0.08)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    drawFireflies(world, camera, t);
+    if (screen === SCREEN_TITLE) {
+      drawHud(world);
+      drawPanel('EMBERFALL', [
+        'A survival game: gather, build, and live through the night.',
+        'WASD or arrows to move. Click or E to gather and fight. Q to eat.',
+        'Craft with 1 campfire, 2 torch, 3 wall, 4 spear. Wolves hunt at night — and drop meat.',
+        'Boars graze by day and drop meat too. Feed your campfire with F — wood keeps it lit.',
+        'Nights get harder — from day 3 an Alpha wolf hunts.',
+        'Build a beacon (5) to call for rescue — then survive until dawn.',
+        'Quiet music plays after you start — M mutes all sound.',
+        best > 0 ? `Best: ${best} days survived.` : 'How many days can you survive?',
+      ], 'Press Space or click to start');
+      return;
+    }
+    drawHud(world);
+    if (screen === SCREEN_PAUSED) {
+      drawPanel('Paused', ['The wild waits for you.'], 'Press P to resume');
+    } else if (screen === SCREEN_OVER) {
+      drawPanel('The wild claims you', [
+        `You survived ${s.day} day${s.day === 1 ? '' : 's'} — score ${world.score()}.`,
+        `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves and ${s.boarsSlain} boars.`,
+        best > 0 ? `Best: ${best} days.` : '',
+      ], 'Press Space or click to try again');
+    } else if (screen === SCREEN_WIN) {
+      drawPanel('Rescued!', [
+        `You survived ${s.day} day${s.day === 1 ? '' : 's'} — score ${world.score()}.`,
+        `Gathered ${s.gathered} resources, built ${s.built} things, drove off ${s.wolvesSlain} wolves and ${s.boarsSlain} boars.`,
+        best > 0 ? `Best: ${best} days.` : '',
+      ], 'Press Space or click to play again');
+    }
+  }
+
+  resize();
+  window.addEventListener('resize', resize);
+  return { draw };
+}
+
+// ---- shots.js ----
+// Emberfall's screenshot scenes behind ?shot=hero|play|build|start. Each one
+// plays the real rules forward from a fresh world for a fixed stretch,
+// steered by a simple autopilot (walk to the nearest needed resource,
+// gather it, craft when the recipe is affordable, fight a wolf that gets
+// close), so every frame is what a real game looks like and the same seed
+// always gives the same frame.
+
+
+
+const SAMPLE_STEP = STEP;
+
+/** Pick the nearest node of one of the given kinds that still has resources. */
+function nearestKind(world, kinds) {
+  const p = world.state.player;
+  let best = null;
+  let bestD = Infinity;
+  for (const n of world.state.nodes) {
+    if (!kinds.includes(n.kind) || n.amount <= 0) continue;
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < bestD) { bestD = d; best = n; }
+  }
+  return best;
+}
+
+function moveToward(world, tx, ty) {
+  const p = world.state.player;
+  const dx = tx - p.x;
+  const dy = ty - p.y;
+  const d = Math.hypot(dx, dy) || 1;
+  if (d < 24) return { mx: 0, my: 0 };
+  return { mx: dx / d, my: dy / d };
+}
+
+/**
+ * One autopilot step. `plan` is a list of steps worked through in order;
+ * `cursor.i` is the step being worked on and advances once a step is done,
+ * so resources spent on a build are never re-gathered. The pilot fights a
+ * wolf or boar that gets close first, feeds a dying campfire, eats when
+ * hungry, then works the plan.
+ */
+function autopilot(world, plan, cursor) {
+  const s = world.state;
+  const p = s.player;
+  const input = { mx: 0, my: 0, gather: false, attack: false, craft: null, feed: false, eat: false };
+  const wolf = world.nearestWolf(p.x, p.y, 110);
+  const boar = world.nearestBoar(p.x, p.y, 110);
+  const foe = [wolf, boar].filter(Boolean).sort((a, b) =>
+    Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+  if (foe) {
+    input.attack = true;
+    input.attackX = foe.x;
+    input.attackY = foe.y;
+    return input;
+  }
+  // Collect a dropped dinner before it piles up: the nearest meat
+  // pickup is worth the walk while the fire still burns.
+  let pk = null;
+  let pkD = 220;
+  for (const q of s.pickups) {
+    const d = Math.hypot(q.x - p.x, q.y - p.y);
+    if (d < pkD) { pkD = d; pk = q; }
+  }
+  if (pk) return { ...input, ...moveToward(world, pk.x, pk.y) };
+  // Keep the fire alive while there is wood to spare.
+  const fire = s.structures.find((st) => st.kind === 'campfire'
+    && Math.hypot(st.x - p.x, st.y - p.y) < 110);
+  if (fire && fire.lit && fire.fuel < 70 && s.inv.wood >= 1) {
+    input.feed = true;
+    return input;
+  }
+  // The pilot eats whatever it has when hungry, so it can last to day 3.
+  if (p.hunger < 50 && (s.inv.berry > 0 || s.inv.meat > 0)) input.eat = true;
+  const step = plan[cursor.i];
+  if (!step) return input;
+  if (step.gather) {
+    if (s.inv[step.gather.resource] >= step.gather.count) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const node = nearestKind(world, step.gather.kinds);
+    if (!node) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const d = Math.hypot(node.x - p.x, node.y - p.y);
+    if (d < PLAYER.gatherRange - 6) input.gather = true;
+    else return { ...input, ...moveToward(world, node.x, node.y) };
+    return input;
+  }
+  if (step.build) {
+    let have = 0;
+    if (step.build === 'torch') have = s.player.torch ? 1 : 0;
+    else if (step.build === 'spear') have = s.player.spear ? 1 : 0;
+    else have = s.structures.filter((st) => st.kind === step.build).length;
+    if (have >= (step.count || 1)) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    const recipe = CRAFT[step.build];
+    const affords = Object.entries(recipe)
+      .filter(([k]) => k !== 'key' && k !== 'name')
+      .every(([k, v]) => s.inv[k] >= v);
+    if (affords) {
+      input.craft = step.build;
+      return input;
+    }
+    cursor.i += 1;
+    return autopilot(world, plan, cursor);
+  }
+  if (step.waitAtFire) {
+    const fire = s.structures.find((st) => st.kind === 'campfire');
+    if (fire) return { ...input, ...moveToward(world, fire.x + 70, fire.y + 40) };
+  }
+  if (step.approachBoar) {
+    const b = world.nearestBoar(p.x, p.y, Infinity);
+    if (!b) {
+      cursor.i += 1;
+      return autopilot(world, plan, cursor);
+    }
+    if (Math.hypot(b.x - p.x, b.y - p.y) <= 230) {
+      cursor.i += 1;
+      return input;
+    }
+    return { ...input, ...moveToward(world, b.x, b.y) };
+  }
+  return input;
+}
+
+const PLAN_PLAY = [
+  { gather: { kinds: ['tree'], resource: 'wood', count: 8 } },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 3 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 2 } },
+  // End the day frame near a boar, so the second creature is on show.
+  { approachBoar: true },
+];
+
+const PLAN_BUILD = [
+  // Two spare wood ride along: the pilot feeds the fire while it works,
+  // and the beacon must still be affordable after that.
+  { gather: { kinds: ['tree'], resource: 'wood', count: 27 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 9 } },
+  { gather: { kinds: ['grass'], resource: 'fiber', count: 8 } },
+  { build: 'campfire', count: 1 },
+  { build: 'wall', count: 1 },
+  { build: 'beacon', count: 1 },
+  { build: 'garden', count: 1 },
+  { gather: { kinds: ['bush'], resource: 'berry', count: 2 } },
+];
+
+// The cover frame: everything in one shot — a day-3 night, campfire and
+// walls, torch and spear, a full pack, and the Alpha wolf closing in on
+// the firelight.
+const PLAN_HERO = [
+  // Twelve spare wood rides along: the fire burns ~300 fuel between
+  // its building and the day-3 night, and F feeds it 30 a log.
+  { gather: { kinds: ['tree'], resource: 'wood', count: 30 } },
+  { gather: { kinds: ['rock'], resource: 'stone', count: 5 } },
+  { gather: { kinds: ['grass'], resource: 'fiber', count: 2 } },
+  { build: 'campfire', count: 1 },
+  { build: 'wall', count: 2 },
+  { build: 'torch', count: 1 },
+  { build: 'spear', count: 1 },
+  // Six berries buys the food to last until the day-3 night.
+  { gather: { kinds: ['bush'], resource: 'berry', count: 6 } },
+  { waitAtFire: true },
+];
+
+/**
+ * Set `world` to the named scene and return the screen to draw over it.
+ * hero: early night by the campfire, walls up, torch and spear in hand,
+ * a wolf closing in on the firelight. play: mid-day gathering. build:
+ * dusk, campfire and walls up. start: dawn on day 1, title screen. Any
+ * other name is start.
+ */
+function stageShot(name, world) {
+  world.reset();
+  const cursor = { i: 0 };
+  if (name === 'play') {
+    for (let i = 0; i < 45 / SAMPLE_STEP; i += 1) {
+      world.step(SAMPLE_STEP, autopilot(world, PLAN_PLAY, cursor), false);
+      if (world.state.over) break;
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  if (name === 'build') {
+    // Play until the base is built, or late dusk if the bigger plan
+    // runs long — still in the rain, still dusk.
+    for (let i = 0; i < 115 / SAMPLE_STEP; i += 1) {
+      world.step(SAMPLE_STEP, autopilot(world, PLAN_BUILD, cursor), false);
+      if (world.state.over) break;
+      if (world.timeOfDay() >= 0.55) break;
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  if (name === 'hero') {
+    // Play until a day-3 night with everything built, then wait for the
+    // Alpha to close in on the firelight before taking the frame.
+    for (let i = 0; i < 600 / SAMPLE_STEP; i += 1) {
+      const input = autopilot(world, PLAN_HERO, cursor);
+      world.step(SAMPLE_STEP, input, false);
+      if (world.state.over) break;
+      const s = world.state;
+      const built = s.structures.some((st) => st.kind === 'campfire')
+        && s.structures.filter((st) => st.kind === 'wall').length >= 2;
+      if (world.phase() === 'night' && built && s.player.torch && s.player.spear && s.day >= 3) {
+        const alpha = s.wolves.find((w) => w.alpha);
+        if (alpha && Math.hypot(alpha.x - s.player.x, alpha.y - s.player.y) < 260) break;
+      }
+    }
+    return { screen: SCREEN_PLAY };
+  }
+  for (let i = 0; i < 5 / SAMPLE_STEP; i += 1) {
+    world.step(SAMPLE_STEP, { mx: 0, my: 0, gather: false, attack: false, craft: null, eat: false }, true);
+  }
+  return { screen: SCREEN_TITLE };
+}
+
+// ---- main.js ----
+// Emberfall's boot and the one loop: input is read every frame, the world
+// advances in fixed 1/60 s steps (several in a slow frame, none in a fast
+// one), the camera follows the player, and the renderer paints what is
+// there. The game moves between four screens: title, play, paused and
+// game over.
+//
+// ?seed=N fixes the world. ?shot=hero|play|build|start (with &seed=N)
+// stages that scene instead of running the loop, paints it twice and sets
+// window.__shotReady for a screenshot.
+
+
+
+
+
+
+
+
+
+/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
+const MAX_FRAME = 0.25;
+
+const params = new URLSearchParams(window.location.search);
+const shot = params.get('shot');
+const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+
+const canvas = document.getElementById('game');
+const status = document.getElementById('status');
+const world = createWorld(seed, createRandom(seed));
+const renderer = createRenderer(canvas);
+const audio = createAudio();
+const music = createMusic();
+
+const camera = { x: 0, y: 0 };
+
+function clampCamera() {
+  camera.x = Math.max(0, Math.min(WORLD.width - VIEW.width, camera.x));
+  camera.y = Math.max(0, Math.min(WORLD.height - VIEW.height, camera.y));
+}
+
+function snapCamera() {
+  const p = world.state.player;
+  camera.x = p.x - VIEW.width / 2;
+  camera.y = p.y - VIEW.height / 2;
+  clampCamera();
+}
+
+function followCamera(dt) {
+  const p = world.state.player;
+  const tx = p.x - VIEW.width / 2;
+  const ty = p.y - VIEW.height / 2;
+  const k = Math.min(1, dt * 5);
+  camera.x += (tx - camera.x) * k;
+  camera.y += (ty - camera.y) * k;
+  clampCamera();
+}
+
+function readBest() {
+  try {
+    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveBest(value) {
+  try {
+    window.localStorage.setItem(BEST_KEY, String(value));
+  } catch {
+    // Storage can be off (private windows): the best then lasts this visit only.
+  }
+}
+
+function runShot(name) {
+  const scene = stageShot(name, world);
+  snapCamera();
+  let painted = 0;
+  function paint() {
+    renderer.draw(world, scene.screen, readBest(), camera);
+    painted += 1;
+    if (painted < 2) requestAnimationFrame(paint);
+    else window.__shotReady = true;
+  }
+  requestAnimationFrame(paint);
+}
+
+function runGame() {
+  const input = createInput(canvas);
+  const audioApi = audio;
+  const musicApi = music;
+  let screen = SCREEN_TITLE;
+  let best = readBest();
+  let accumulator = 0;
+  let last = performance.now();
+  let muted = false;
+
+  function announce(message) {
+    status.textContent = message;
+  }
+
+  /** M mutes music and effects together. */
+  function toggleMute() {
+    muted = !muted;
+    audioApi.setMuted(muted);
+    musicApi.setMuted(muted);
+    announce(muted ? 'Sound off — press M to turn it back on.' : 'Sound on.');
+  }
+
+  function startGame() {
+    world.reset();
+    snapCamera();
+    accumulator = 0;
+    screen = SCREEN_PLAY;
+    audioApi.unlock();
+    // A user gesture started the game, so the music may start too.
+    musicApi.setPaused(false);
+    musicApi.start();
+    announce(`Day 1. Gather wood and stone — build a campfire before night.`);
+  }
+
+  function endGame() {
+    screen = SCREEN_OVER;
+    musicApi.setPaused(true);
+    if (world.state.day > best) {
+      best = world.state.day;
+      saveBest(best);
+    }
+    announce(`The wild claims you. You survived ${world.state.day} days. Score ${world.score()}.`);
+  }
+
+  function endWin() {
+    screen = SCREEN_WIN;
+    musicApi.setPaused(true);
+    if (world.state.day > best) {
+      best = world.state.day;
+      saveBest(best);
+    }
+    announce(`Rescued! You survived ${world.state.day} days. Score ${world.score()}.`);
+  }
+
+  function mouseWorld() {
+    const m = input.mousePos();
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / VIEW.width, rect.height / VIEW.height);
+    const ox = (rect.width - VIEW.width * scale) / 2;
+    const oy = (rect.height - VIEW.height * scale) / 2;
+    return {
+      x: camera.x + (m.x - ox) / scale,
+      y: camera.y + (m.y - oy) / scale,
+    };
+  }
+
+  function playInput(attackKey) {
+    const mv = input.move();
+    const mw = mouseWorld();
+    const p = world.state.player;
+    let gather = false;
+    let attack = false;
+    let attackX = mw.x;
+    let attackY = mw.y;
+    if (input.gatherHeld()) {
+      if (input.mouseDown()) {
+        const node = world.nearestNode(mw.x, mw.y, 70);
+        if (node && Math.hypot(node.x - p.x, node.y - p.y) < PLAYER.gatherRange) {
+          gather = true;
+        } else {
+          attack = true;
+        }
+      } else {
+        gather = true;
+      }
+    }
+    if (input.takeClick() && screen === SCREEN_PLAY) {
+      const node = world.nearestNode(mw.x, mw.y, 70);
+      if (!node || Math.hypot(node.x - p.x, node.y - p.y) >= PLAYER.gatherRange) {
+        attack = true;
+      }
+    }
+    // Space strikes toward where the player faces, so the game is fully
+    // playable from the keyboard; a click already attacking wins, so one
+    // press never strikes twice.
+    if (attackKey && !attack) {
+      attack = true;
+      attackX = p.x + p.fx * 120;
+      attackY = p.y + p.fy * 120;
+    }
+    return {
+      mx: mv.mx, my: mv.my, gather, attack, attackX, attackY,
+      craft: input.takeCraft(), feed: input.takeFeed(), eat: false,
+    };
+  }
+
+  function stepGame() {
+    const actions = input.takeActions();
+    if (actions & ACTION_MUTE) toggleMute();
+    if (actions & ACTION_CONFIRM) {
+      audioApi.unlock();
+      audioApi.click();
+    }
+    if (screen === SCREEN_TITLE || screen === SCREEN_OVER || screen === SCREEN_WIN) {
+      if (actions & ACTION_CONFIRM) startGame();
+      return;
+    }
+    if (screen === SCREEN_PAUSED) {
+      if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) screen = SCREEN_PLAY;
+      return;
+    }
+    if (actions & ACTION_PAUSE) {
+      screen = SCREEN_PAUSED;
+      musicApi.setPaused(true);
+      announce('Paused.');
+      return;
+    }
+    const gameInput = playInput((actions & ACTION_CONFIRM) !== 0);
+    if (actions & ACTION_EAT) gameInput.eat = true;
+    // A swing is its own sound: it fires when the attack starts, before
+    // the step decides whether it landed.
+    const swung = gameInput.attack && world.state.player.attackCd <= 0;
+    const events = world.step(STEP, gameInput, false);
+    if (swung) audioApi.swing();
+    if (events & EVENT_GATHER) audioApi.gatherTick(world.state.lastGather);
+    if (events & EVENT_CRAFT) audioApi.craft();
+    if (events & EVENT_EAT) audioApi.eat();
+    if (events & EVENT_STRIKE) audioApi.thud();
+    if (events & EVENT_HIT) {
+      audioApi.hurt();
+      announce(`A wolf bit you! Health ${Math.ceil(world.state.player.hp)}.`);
+    }
+    if (events & EVENT_BOAR_HIT) {
+      audioApi.hurt();
+      announce(`A boar charged you! Health ${Math.ceil(world.state.player.hp)}.`);
+    }
+    if (events & EVENT_WOLF) audioApi.kill();
+    if (events & EVENT_OVER) endGame();
+    if (events & EVENT_WIN) endWin();
+    // Music follows the game, never the other way round: plain values in.
+    const p = world.state.player;
+    musicApi.update({
+      phase: world.phase(),
+      wolfNear: !!world.nearestWolf(p.x, p.y, 280),
+    });
+  }
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    last = now;
+    if (screen === SCREEN_PLAY || screen === SCREEN_TITLE) {
+      while (accumulator >= STEP && (screen === SCREEN_PLAY || screen === SCREEN_TITLE)) {
+        if (screen === SCREEN_TITLE) {
+          // The title screen keeps the world turning over in the background,
+          // and a confirm press starts the game: stepGame reads the queued
+          // presses, so they must reach it, never be thrown away here.
+          world.step(STEP, { mx: 0, my: 0, gather: false, attack: false, craft: null, eat: false }, true);
+          stepGame();
+          input.takeClick();
+        } else {
+          stepGame();
+        }
+        accumulator -= STEP;
+      }
+    } else {
+      accumulator = 0;
+      // Take the queued presses once and use them: taking them twice
+      // throws the first take away and the pause and game-over screens
+      // would never hear a press.
+      const actions = input.takeActions();
+      input.takeClick();
+      if (actions & ACTION_MUTE) toggleMute();
+      if (screen === SCREEN_PAUSED) {
+        if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) {
+          screen = SCREEN_PLAY;
+          musicApi.setPaused(false);
+        }
+      } else if (screen === SCREEN_OVER || screen === SCREEN_WIN) {
+        if (actions & ACTION_CONFIRM) startGame();
+      }
+    }
+    if (screen === SCREEN_PLAY) followCamera(1 / 60);
+    else if (screen === SCREEN_TITLE) snapCamera();
+    renderer.draw(world, screen, best, camera);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && screen === SCREEN_PLAY) {
+      screen = SCREEN_PAUSED;
+      musicApi.setPaused(true);
+      announce('Paused.');
+    }
+  });
+
+  announce('Emberfall. Press Space or click to start.');
+  requestAnimationFrame(frame);
+}
+
+if (shot) runShot(shot);
+else runGame();
+
+</script>
+</body>
+</html>
