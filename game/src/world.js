@@ -337,6 +337,19 @@ export function createWorld(seed, random) {
     }
   }
 
+  /** Keep a creature out of the pond, the way the player is kept out:
+   * wolves and boars must walk around the water, not through it. */
+  function pushOutPond(obj) {
+    if (!state.pond) return;
+    const px = (obj.x - state.pond.x) / (state.pond.rx - 10);
+    const py = (obj.y - state.pond.y) / (state.pond.ry - 10);
+    if (px * px + py * py < 1) {
+      const a = Math.atan2(obj.y - state.pond.y, obj.x - state.pond.x);
+      obj.x = state.pond.x + Math.cos(a) * (state.pond.rx - 8);
+      obj.y = state.pond.y + Math.sin(a) * (state.pond.ry - 8);
+    }
+  }
+
   /** Face a point, unless it is exactly here: a zero facing would make
    * every later keyboard strike miss, and would plant structures on
    * top of the player. */
@@ -832,6 +845,7 @@ export function createWorld(seed, random) {
         w.y += ((ty - w.y) / td) * speed * dt;
         w.x = clamp(w.x, 20, WORLD.width - 20);
         w.y = clamp(w.y, 20, WORLD.height - 20);
+        pushOutPond(w);
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(w.x, w.y, n.x, n.y);
@@ -945,6 +959,7 @@ export function createWorld(seed, random) {
         }
         b.x = clamp(b.x, 20, WORLD.width - 20);
         b.y = clamp(b.y, 20, WORLD.height - 20);
+        pushOutPond(b);
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(b.x, b.y, n.x, n.y);

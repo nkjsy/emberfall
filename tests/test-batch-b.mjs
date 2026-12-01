@@ -113,6 +113,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('first boar nearby shows the hint once', s.messages.some((m) => m.text.includes('wild boar')), JSON.stringify(s.messages.map((m) => m.text)));
 }
 
+// creatures walk around the pond, not through it
+{
+  const w = createWorld(7, createRandom(7));
+  const s = w.state;
+  // Day, not dawn: wolves are cleared at dawn, so test them by day.
+  s.time = 0.3 * DAY_LENGTH;
+  const pond = s.pond;
+  const inPond = (x, y) => {
+    const qx = (x - pond.x) / (pond.rx - 10), qy = (y - pond.y) / (pond.ry - 10);
+    return qx * qx + qy * qy < 1;
+  };
+  const wolf = { x: pond.x, y: pond.y, hp: 30, damage: 10, radius: 15, speed: 0, alpha: false, attackCd: 0, flash: 0, hpT: 0, wx: 0, wy: 0 };
+  s.wolves.push(wolf);
+  w.step(STEP, baseInput(), false);
+  check('wolf is pushed out of the pond', !inPond(wolf.x, wolf.y), `at (${wolf.x.toFixed(0)}, ${wolf.y.toFixed(0)})`);
+  const boar = { x: pond.x, y: pond.y, hp: 40, flash: 0, hpT: 0, attackCd: 0, wx: pond.x, wy: pond.y, retarget: 5, angry: false, angryT: 0, calmT: 0, fx: 1, fy: 0 };
+  s.boars.push(boar);
+  w.step(STEP, baseInput(), false);
+  check('boar is pushed out of the pond', !inPond(boar.x, boar.y), `at (${boar.x.toFixed(0)}, ${boar.y.toFixed(0)})`);
+}
+
 // ---------- campfire fuel ----------
 {
   const w = createWorld(7, createRandom(7));
