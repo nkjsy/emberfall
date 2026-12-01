@@ -67,6 +67,17 @@ const attackAt = (w, ax, ay) => {
   w.step(STEP, idle, false);
   check('drop collected on the next step without moving', w.state.pickups.length === 0 && w.state.inv.meat === 2, `pickups=${w.state.pickups.length} meat=${w.state.inv.meat}`);
 }
+// 7. Gathering a node the player stands exactly on must not zero the facing
+{
+  const w = createWorld(7, createRandom(7));
+  const p = w.state.player;
+  const bush = w.state.nodes.find((n) => n.kind === 'bush');
+  p.x = bush.x; p.y = bush.y;
+  p.fx = 1; p.fy = 0;
+  w.step(STEP, { ...idle, gather: true }, false);
+  check('facing survives gathering a node underfoot', p.fx === 1 && p.fy === 0, `fx=${p.fx} fy=${p.fy}`);
+  check('the node underfoot is still the gather target', p.gatherTarget === bush, `target=${p.gatherTarget && p.gatherTarget.kind}`);
+}
 // 6. Determinism: point-blank combat replays identically
 {
   const run = () => {

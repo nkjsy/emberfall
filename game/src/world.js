@@ -337,6 +337,18 @@ export function createWorld(seed, random) {
     }
   }
 
+  /** Face a point, unless it is exactly here: a zero facing would make
+   * every later keyboard strike miss, and would plant structures on
+   * top of the player. */
+  function faceToward(tx, ty) {
+    const p = state.player;
+    const d = dist(p.x, p.y, tx, ty);
+    if (d > 0.01) {
+      p.fx = (tx - p.x) / d;
+      p.fy = (ty - p.y) / d;
+    }
+  }
+
   function step(dt, input, harmless) {
     let events = 0;
     const p = state.player;
@@ -481,8 +493,7 @@ export function createWorld(seed, random) {
           p.gatherProgress = 0;
         }
         p.gatherProgress += dt / PLAYER.gatherTime;
-        p.fx = (target.x - p.x) / (dist(p.x, p.y, target.x, target.y) || 1);
-        p.fy = (target.y - p.y) / (dist(p.x, p.y, target.x, target.y) || 1);
+        faceToward(target.x, target.y);
         if (p.gatherProgress >= 1) {
           p.gatherProgress = 0;
           target.amount -= 1;
@@ -511,8 +522,7 @@ export function createWorld(seed, random) {
             p.gatherProgress = 0;
           }
           p.gatherProgress += dt / PLAYER.gatherTime;
-          p.fx = (garden.x - p.x) / (dist(p.x, p.y, garden.x, garden.y) || 1);
-          p.fy = (garden.y - p.y) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          faceToward(garden.x, garden.y);
           if (p.gatherProgress >= 1) {
             p.gatherProgress = 0;
             garden.berries -= 1;
@@ -558,14 +568,7 @@ export function createWorld(seed, random) {
       const damage = p.spear ? SPEAR.damage : PLAYER.attackDamage;
       const ax = input.attackX ?? p.x + p.fx * range;
       const ay = input.attackY ?? p.y + p.fy * range;
-      const ad = dist(p.x, p.y, ax, ay);
-      // An attack at zero distance has no direction: keep the old
-      // facing instead of zeroing it (a zero facing would make every
-      // later keyboard strike miss).
-      if (ad > 0.01) {
-        p.fx = (ax - p.x) / ad;
-        p.fy = (ay - p.y) / ad;
-      }
+      faceToward(ax, ay);
       const targets = [];
       for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
       for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
