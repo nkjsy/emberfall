@@ -904,6 +904,49 @@ export function createRenderer(canvas) {
       ctx.globalAlpha = 1;
       my -= 22;
     }
+    drawMinimap(world);
+  }
+
+  /** A very small minimap in the top-right corner, under the score:
+   * world outline, pond, campfires, the beacon, wolves, and you. Dots
+   * only, no labels — it reads at a glance and stays out of the way. */
+  function drawMinimap(world) {
+    const s = world.state;
+    const w = 120;
+    const h = 68;
+    const x = VIEW.width - 24 - w;
+    const y = 74;
+    ctx.fillStyle = 'rgba(8, 10, 16, 0.62)';
+    roundRect(ctx, x - 4, y - 4, w + 8, h + 8, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, w, h);
+    const mx = (wx) => x + (wx / WORLD.width) * w;
+    const my = (wy) => y + (wy / WORLD.height) * h;
+    if (s.pond) {
+      ctx.fillStyle = 'rgba(86, 130, 190, 0.9)';
+      ctx.beginPath();
+      ctx.ellipse(mx(s.pond.x), my(s.pond.y), (s.pond.rx / WORLD.width) * w, (s.pond.ry / WORLD.height) * h, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const dot = (wx, wy, r, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(mx(wx), my(wy), r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    for (const st of s.structures) {
+      if (st.kind === 'campfire') dot(st.x, st.y, 2.5, st.lit ? '#ff9a3d' : '#8a8f98');
+      else if (st.kind === 'beacon') dot(st.x, st.y, 3, '#ffe14d');
+    }
+    for (const wolf of s.wolves) dot(wolf.x, wolf.y, wolf.alpha ? 3.5 : 2.5, '#ff5a5a');
+    dot(s.player.x, s.player.y, 3, '#ffffff');
+    ctx.strokeStyle = 'rgba(10, 12, 18, 0.9)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(mx(s.player.x), my(s.player.y), 3, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   function drawPanel(title, lines, prompt) {

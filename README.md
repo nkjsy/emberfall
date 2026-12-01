@@ -53,6 +53,9 @@ survive?
   like a wild bush. Food by the fire, but it never outruns hunger:
   nothing grows at night, and one plot alone roughly matches the
   drain, so you still forage.
+- **Minimap** — a small map in the top-right corner under the score:
+  the world outline, the pond, your campfires, the beacon, the wolves
+  (red), and you (white). Dots only, no labels.
 - **Alpha wolf** — nights escalate: wolves get faster and more of them
   hunt each night. From day 3, one Alpha wolf hunts per night — bigger,
   darker, faster, hits for 16, and drops 4 meat.
