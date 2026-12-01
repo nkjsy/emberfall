@@ -493,14 +493,15 @@ export function createWorld(seed, random) {
       if (phase() === 'night') target = nearestNode(p.x, p.y, PLAYER.gatherRange, (n) => n.kind === KIND_EMBERCAP);
       if (!target) target = nearestNode(p.x, p.y, PLAYER.gatherRange);
       if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
-        // Embercaps only open after dark — say so once, then ignore them.
+        // A cap cannot be gathered by day — say so once, then gather
+        // the node behind it instead of standing idle.
         if (!state.embercapHintShown) {
           state.embercapHintShown = true;
           say('Embercaps glow at night — gather them after dark.');
         }
-        p.gatherTarget = null;
-        p.gatherProgress = 0;
-      } else if (target) {
+        target = nearestNode(p.x, p.y, PLAYER.gatherRange, (n) => n.kind !== KIND_EMBERCAP);
+      }
+      if (target) {
         if (p.gatherTarget !== target) {
           p.gatherTarget = target;
           p.gatherProgress = 0;

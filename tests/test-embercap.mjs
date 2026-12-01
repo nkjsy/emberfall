@@ -80,5 +80,20 @@ const gatherAt = (w, node) => {
   check('same seed + inputs = identical state with embercaps', run() === run());
 }
 
+// 7. By day a cap in front must not stall E: the node behind it gathers
+{
+  const w = createWorld(7, createRandom(7));
+  const cap = w.state.nodes.find((n) => n.kind === 'embercap');
+  w.state.nodes = w.state.nodes.filter((n) => n === cap);
+  const tree = { kind: 'tree', x: cap.x + 40, y: cap.y, amount: 4, max: 4, radius: 26, regrow: 0, sway: 0 };
+  w.state.nodes.push(tree);
+  const p = w.state.player;
+  p.x = cap.x - 20; p.y = cap.y;
+  for (let i = 0; i < 100; i++) w.step(STEP, { ...idle, gather: true }, false);
+  check('tree behind a day-blocked cap still gathers', w.state.inv.wood > 0 && tree.amount < 4, `wood=${w.state.inv.wood} tree=${tree.amount}`);
+  check('cap untouched by day', cap.amount === 1);
+  check('day hint still shown once', w.state.messages.filter((m) => m.text.includes('after dark')).length === 1);
+}
+
 console.log(fail === 0 ? 'ALL PASS' : `${fail} FAILURES`);
 process.exit(fail === 0 ? 0 : 1);
