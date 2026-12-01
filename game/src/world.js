@@ -558,9 +558,14 @@ export function createWorld(seed, random) {
       const damage = p.spear ? SPEAR.damage : PLAYER.attackDamage;
       const ax = input.attackX ?? p.x + p.fx * range;
       const ay = input.attackY ?? p.y + p.fy * range;
-      const ad = dist(p.x, p.y, ax, ay) || 1;
-      p.fx = (ax - p.x) / ad;
-      p.fy = (ay - p.y) / ad;
+      const ad = dist(p.x, p.y, ax, ay);
+      // An attack at zero distance has no direction: keep the old
+      // facing instead of zeroing it (a zero facing would make every
+      // later keyboard strike miss).
+      if (ad > 0.01) {
+        p.fx = (ax - p.x) / ad;
+        p.fy = (ay - p.y) / ad;
+      }
       const targets = [];
       for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
       for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
@@ -568,7 +573,11 @@ export function createWorld(seed, random) {
         const radius = kind === 'wolf' ? (c.alpha ? ALPHA.radius : WOLF.radius) : BOAR.radius;
         const d = dist(p.x, p.y, c.x, c.y);
         if (d > range + radius) continue;
-        const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
+        // At point-blank range the direction to the foe is meaningless
+        // (it is on top of the player), so the facing check must not
+        // fail the strike there — that is exactly when the player
+        // needs it most.
+        const dot = d < 1 ? 1 : ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / d;
         if (dot < 0.2) continue;
         c.hp -= damage;
         c.flash = 0.15;
@@ -584,16 +593,16 @@ export function createWorld(seed, random) {
           if (kind === 'wolf') {
             if (c.alpha) {
               state.alphasSlain += 1;
-              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop });
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop, fresh: true });
               say('Alpha down — 4 meat dropped! Walk over it to pick it up.');
             } else {
               state.wolvesSlain += 1;
-              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop, fresh: true });
               say('Wolf driven off — meat dropped! Walk over it to pick it up.');
             }
           } else {
             state.boarsSlain += 1;
-            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
+            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop, fresh: true });
             say('Boar down — meat dropped! Walk over it to pick it up.');
           }
           events |= EVENT_WOLF;
@@ -713,7 +722,11 @@ export function createWorld(seed, random) {
     }
 
     // --- pickups ---
+    // A drop is never collected in the very step it falls: it must be
+    // seen (and its beacon drawn) first, even when the kill happened on
+    // top of the player — otherwise the "walk over it" message lies.
     for (const pk of state.pickups) {
+      if (pk.fresh) continue;
       if (dist(p.x, p.y, pk.x, pk.y) < 30) {
         state.inv[pk.kind] += pk.n;
         pk.taken = true;
@@ -721,6 +734,7 @@ export function createWorld(seed, random) {
         events |= EVENT_GATHER;
       }
     }
+    for (const pk of state.pickups) pk.fresh = false;
     state.pickups = state.pickups.filter((pk) => !pk.taken);
 
     // --- campfire fuel ---

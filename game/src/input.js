@@ -35,6 +35,9 @@ export function createInput(canvas) {
   window.addEventListener('keydown', (event) => {
     if (CONFIRM.has(event.code)) {
       if (!event.repeat) actions |= ACTION_CONFIRM;
+      // The attack key is held too: holding Space must keep swinging
+      // (gated by the attack cooldown), not fire once and go quiet.
+      keys.add(event.code);
     } else if (PAUSE.has(event.code)) {
       if (!event.repeat) actions |= ACTION_PAUSE;
     } else if (EAT.has(event.code)) {
@@ -93,6 +96,10 @@ export function createInput(canvas) {
     },
     gatherHeld() {
       return keys.has('KeyE') || mouseDown;
+    },
+    /** Space/Enter held down: the attack key repeats while held. */
+    attackHeld() {
+      return keys.has('Space') || keys.has('Enter');
     },
     mousePos() {
       return mouse;
