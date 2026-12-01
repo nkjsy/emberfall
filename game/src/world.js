@@ -274,11 +274,12 @@ export function createWorld(seed, random) {
       + state.embercapsEaten * SCORE.perEmbercap;
   }
 
-  function nearestNode(x, y, maxDist) {
+  function nearestNode(x, y, maxDist, accept = null) {
     let best = null;
     let bestD = maxDist;
     for (const n of state.nodes) {
       if (n.amount <= 0) continue;
+      if (accept && !accept(n)) continue;
       const d = dist(x, y, n.x, n.y);
       if (d < bestD) { bestD = d; best = n; }
     }
@@ -333,6 +334,31 @@ export function createWorld(seed, random) {
       const push = (min - d) / d;
       obj.x += (obj.x - cx) * push;
       obj.y += (obj.y - cy) * push;
+    }
+  }
+
+  /** Keep a creature out of the pond, the way the player is kept out:
+   * wolves and boars must walk around the water, not through it. */
+  function pushOutPond(obj) {
+    if (!state.pond) return;
+    const px = (obj.x - state.pond.x) / (state.pond.rx - 10);
+    const py = (obj.y - state.pond.y) / (state.pond.ry - 10);
+    if (px * px + py * py < 1) {
+      const a = Math.atan2(obj.y - state.pond.y, obj.x - state.pond.x);
+      obj.x = state.pond.x + Math.cos(a) * (state.pond.rx - 8);
+      obj.y = state.pond.y + Math.sin(a) * (state.pond.ry - 8);
+    }
+  }
+
+  /** Face a point, unless it is exactly here: a zero facing would make
+   * every later keyboard strike miss, and would plant structures on
+   * top of the player. */
+  function faceToward(tx, ty) {
+    const p = state.player;
+    const d = dist(p.x, p.y, tx, ty);
+    if (d > 0.01) {
+      p.fx = (tx - p.x) / d;
+      p.fy = (ty - p.y) / d;
     }
   }
 
@@ -460,23 +486,28 @@ export function createWorld(seed, random) {
 
     // --- gathering ---
     if (input.gather && !harmless) {
-      const target = nearestNode(p.x, p.y, PLAYER.gatherRange);
+      // At night a glowing cap in range is what the player is out for:
+      // it is tiny, and the nearest-node rule would hand E to a nearer
+      // bush instead, so a cap wins the gather at night.
+      let target = null;
+      if (phase() === 'night') target = nearestNode(p.x, p.y, PLAYER.gatherRange, (n) => n.kind === KIND_EMBERCAP);
+      if (!target) target = nearestNode(p.x, p.y, PLAYER.gatherRange);
       if (target && target.kind === KIND_EMBERCAP && phase() !== 'night') {
-        // Embercaps only open after dark — say so once, then ignore them.
+        // A cap cannot be gathered by day — say so once, then gather
+        // the node behind it instead of standing idle.
         if (!state.embercapHintShown) {
           state.embercapHintShown = true;
           say('Embercaps glow at night — gather them after dark.');
         }
-        p.gatherTarget = null;
-        p.gatherProgress = 0;
-      } else if (target) {
+        target = nearestNode(p.x, p.y, PLAYER.gatherRange, (n) => n.kind !== KIND_EMBERCAP);
+      }
+      if (target) {
         if (p.gatherTarget !== target) {
           p.gatherTarget = target;
           p.gatherProgress = 0;
         }
         p.gatherProgress += dt / PLAYER.gatherTime;
-        p.fx = (target.x - p.x) / (dist(p.x, p.y, target.x, target.y) || 1);
-        p.fy = (target.y - p.y) / (dist(p.x, p.y, target.x, target.y) || 1);
+        faceToward(target.x, target.y);
         if (p.gatherProgress >= 1) {
           p.gatherProgress = 0;
           target.amount -= 1;
@@ -505,8 +536,7 @@ export function createWorld(seed, random) {
             p.gatherProgress = 0;
           }
           p.gatherProgress += dt / PLAYER.gatherTime;
-          p.fx = (garden.x - p.x) / (dist(p.x, p.y, garden.x, garden.y) || 1);
-          p.fy = (garden.y - p.y) / (dist(p.x, p.y, garden.x, garden.y) || 1);
+          faceToward(garden.x, garden.y);
           if (p.gatherProgress >= 1) {
             p.gatherProgress = 0;
             garden.berries -= 1;
@@ -552,9 +582,7 @@ export function createWorld(seed, random) {
       const damage = p.spear ? SPEAR.damage : PLAYER.attackDamage;
       const ax = input.attackX ?? p.x + p.fx * range;
       const ay = input.attackY ?? p.y + p.fy * range;
-      const ad = dist(p.x, p.y, ax, ay) || 1;
-      p.fx = (ax - p.x) / ad;
-      p.fy = (ay - p.y) / ad;
+      faceToward(ax, ay);
       const targets = [];
       for (const w of state.wolves) targets.push({ c: w, kind: 'wolf' });
       for (const b of state.boars) targets.push({ c: b, kind: 'boar' });
@@ -562,7 +590,11 @@ export function createWorld(seed, random) {
         const radius = kind === 'wolf' ? (c.alpha ? ALPHA.radius : WOLF.radius) : BOAR.radius;
         const d = dist(p.x, p.y, c.x, c.y);
         if (d > range + radius) continue;
-        const dot = ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / (d || 1);
+        // At point-blank range the direction to the foe is meaningless
+        // (it is on top of the player), so the facing check must not
+        // fail the strike there — that is exactly when the player
+        // needs it most.
+        const dot = d < 1 ? 1 : ((c.x - p.x) * p.fx + (c.y - p.y) * p.fy) / d;
         if (dot < 0.2) continue;
         c.hp -= damage;
         c.flash = 0.15;
@@ -578,16 +610,16 @@ export function createWorld(seed, random) {
           if (kind === 'wolf') {
             if (c.alpha) {
               state.alphasSlain += 1;
-              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop });
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: ALPHA.meatDrop, fresh: true });
               say('Alpha down — 4 meat dropped! Walk over it to pick it up.');
             } else {
               state.wolvesSlain += 1;
-              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop });
+              state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: WOLF.meatDrop, fresh: true });
               say('Wolf driven off — meat dropped! Walk over it to pick it up.');
             }
           } else {
             state.boarsSlain += 1;
-            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop });
+            state.pickups.push({ kind: 'meat', x: c.x, y: c.y, n: BOAR.meatDrop, fresh: true });
             say('Boar down — meat dropped! Walk over it to pick it up.');
           }
           events |= EVENT_WOLF;
@@ -636,13 +668,18 @@ export function createWorld(seed, random) {
             // A rescue beacon: tall, bright, and a promise. Lit before
             // nightfall, rescue comes at the next dawn; lit at night,
             // it comes at the dawn after that — a full night must be
-            // survived either way.
+            // survived either way. The first beacon starts the rescue
+            // clock; a second one must not push the rescue back a day.
             state.structures.push({ kind: 'beacon', x: p.x + p.fx * 56, y: p.y + p.fy * 56, lit: true });
-            state.beaconLit = true;
-            state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
-            say(state.rescueDay === state.day + 1
-              ? 'Beacon lit — rescue comes at dawn. Survive the night!'
-              : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+            if (!state.beaconLit) {
+              state.beaconLit = true;
+              state.rescueDay = timeOfDay() < PHASE.duskEnd ? state.day + 1 : state.day + 2;
+              say(state.rescueDay === state.day + 1
+                ? 'Beacon lit — rescue comes at dawn. Survive the night!'
+                : 'Beacon lit — rescue comes at the dawn after next. Hold out!');
+            } else {
+              say('Another beacon — rescue is already coming. Hold out!');
+            }
           } else if (input.craft === 'garden') {
             // A planted plot: two berries to start, more growing back in
             // daylight. Food by the fire — but it never outruns hunger.
@@ -671,7 +708,10 @@ export function createWorld(seed, random) {
         if (d < bestD) { bestD = d; fire = s; }
       }
       if (fire) {
-        if (state.inv.wood >= 1) {
+        if (fire.lit && fire.fuel >= CAMPFIRE.fuelMax) {
+          // A full fire eats the wood for nothing: say so, spend nothing.
+          say('The campfire is already full of fuel.');
+        } else if (state.inv.wood >= 1) {
           state.inv.wood -= 1;
           if (fire.lit) {
             fire.fuel = Math.min(CAMPFIRE.fuelMax, fire.fuel + CAMPFIRE.feedFuel);
@@ -707,7 +747,11 @@ export function createWorld(seed, random) {
     }
 
     // --- pickups ---
+    // A drop is never collected in the very step it falls: it must be
+    // seen (and its beacon drawn) first, even when the kill happened on
+    // top of the player — otherwise the "walk over it" message lies.
     for (const pk of state.pickups) {
+      if (pk.fresh) continue;
       if (dist(p.x, p.y, pk.x, pk.y) < 30) {
         state.inv[pk.kind] += pk.n;
         pk.taken = true;
@@ -715,6 +759,7 @@ export function createWorld(seed, random) {
         events |= EVENT_GATHER;
       }
     }
+    for (const pk of state.pickups) pk.fresh = false;
     state.pickups = state.pickups.filter((pk) => !pk.taken);
 
     // --- campfire fuel ---
@@ -801,6 +846,7 @@ export function createWorld(seed, random) {
         w.y += ((ty - w.y) / td) * speed * dt;
         w.x = clamp(w.x, 20, WORLD.width - 20);
         w.y = clamp(w.y, 20, WORLD.height - 20);
+        pushOutPond(w);
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(w.x, w.y, n.x, n.y);
@@ -914,6 +960,7 @@ export function createWorld(seed, random) {
         }
         b.x = clamp(b.x, 20, WORLD.width - 20);
         b.y = clamp(b.y, 20, WORLD.height - 20);
+        pushOutPond(b);
         for (const n of state.nodes) {
           if (n.kind === KIND_TREE || n.kind === KIND_ROCK) {
             const nd = dist(b.x, b.y, n.x, n.y);

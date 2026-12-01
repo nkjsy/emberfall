@@ -7,7 +7,7 @@
 // ?seed=N fixes the world. ?shot=hero|play|build|start (with &seed=N)
 // stages that scene instead of running the loop, paints it twice and sets
 // window.__shotReady for a screenshot.
-import { BEST_KEY, CRAFT, PLAYER, STEP, VIEW, WORLD } from './config.js';
+import { BEST_KEY, CRAFT, PLAYER, SPEAR, STEP, VIEW, WORLD } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld, EVENT_BOAR_HIT, EVENT_CRAFT, EVENT_EAT, EVENT_GATHER, EVENT_HIT, EVENT_OVER, EVENT_STRIKE, EVENT_WIN, EVENT_WOLF } from './world.js';
 import { ACTION_CONFIRM, ACTION_EAT, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
@@ -178,11 +178,25 @@ function runGame() {
     }
     // Space strikes toward where the player faces, so the game is fully
     // playable from the keyboard; a click already attacking wins, so one
-    // press never strikes twice.
-    if (attackKey && !attack) {
+    // press never strikes twice. Space strikes the nearest foe in range
+    // when there is one: facing goes stale while gathering, so aiming at
+    // facing alone misses the wolf that is already biting you. Holding
+    // Space keeps swinging, gated by the attack cooldown.
+    const keyAttack = attackKey || input.attackHeld();
+    if (keyAttack && !attack) {
       attack = true;
-      attackX = p.x + p.fx * 120;
-      attackY = p.y + p.fy * 120;
+      const range = p.spear ? SPEAR.range : PLAYER.attackRange;
+      const wolf = world.nearestWolf(p.x, p.y, range + 22);
+      const boar = world.nearestBoar(p.x, p.y, range + 22);
+      const foe = [wolf, boar].filter(Boolean).sort((a, b) =>
+        Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      if (foe) {
+        attackX = foe.x;
+        attackY = foe.y;
+      } else {
+        attackX = p.x + p.fx * 120;
+        attackY = p.y + p.fy * 120;
+      }
     }
     return {
       mx: mv.mx, my: mv.my, gather, attack, attackX, attackY,

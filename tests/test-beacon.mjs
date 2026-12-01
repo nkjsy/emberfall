@@ -75,7 +75,20 @@ const stock = (w, wood = 20, stone = 20, fiber = 20) => {
   for (let i = 0; i < Math.round(0.30 * DAY_LENGTH / STEP); i++) w.step(STEP, idle, false);
   check('night-built beacon does not win at the first dawn', !w.state.won, `day=${w.state.day} over=${w.state.over}`);
 }
-// 7. Determinism with a beacon
+// 7. A second beacon must not push the rescue back
+{
+  const w = createWorld(7, createRandom(7));
+  stock(w, 30, 20, 20);
+  w.step(STEP, craft('beacon'), false);
+  check('first beacon sets rescueDay 2', w.state.rescueDay === 2, `rescueDay=${w.state.rescueDay}`);
+  w.state.time = 0.75 * DAY_LENGTH;
+  for (let i = 0; i < 31; i++) w.step(STEP, idle, false);
+  w.step(STEP, craft('beacon'), false);
+  check('second beacon at night keeps rescueDay 2', w.state.rescueDay === 2, `rescueDay=${w.state.rescueDay}`);
+  check('second beacon structure still built', w.state.structures.filter((s) => s.kind === 'beacon').length === 2);
+  check('second beacon says rescue is already coming', w.state.messages.some((m) => m.text.includes('already coming')));
+}
+// 8. Determinism with a beacon
 {
   const run = () => {
     const w = createWorld(7, createRandom(7));

@@ -49,7 +49,24 @@ const gatherAt = (w, node) => {
   check('no embercap stocked in inventory', w.state.inv.embercap === undefined);
   check('floater says +12 hunger', w.state.floaters.some((f) => f.text === '+12 hunger'));
 }
-// 4. Determinism with caps in play
+// 5. A nearer bush must not steal the gather from a cap at night
+{
+  const w = createWorld(7, createRandom(7));
+  const cap = w.state.nodes.find((n) => n.kind === 'embercap');
+  w.state.time = 0.75 * DAY_LENGTH;
+  w.state.day = 1;
+  const p = w.state.player;
+  p.hunger = 50;
+  // A bush nearer to the player than the cap is: without the night
+  // preference E would gather the bush and the cap would sit there.
+  const bush = { kind: 'bush', x: cap.x - 55, y: cap.y, amount: 3, max: 3, radius: 22, regrow: 0, sway: 0 };
+  w.state.nodes.push(bush);
+  p.x = cap.x - 80; p.y = cap.y;
+  for (let i = 0; i < 45; i++) w.step(STEP, { ...idle, gather: true }, false);
+  check('cap gathered first at night despite nearer bush', cap.amount === 0 && w.state.embercapsEaten === 1, `cap=${cap.amount} eaten=${w.state.embercapsEaten}`);
+  check('bush untouched while the cap was there', bush.amount === 3, `bush=${bush.amount}`);
+}
+// 6. Determinism with caps in play
 {
   const run = () => {
     const w = createWorld(7, createRandom(7));
@@ -61,6 +78,21 @@ const gatherAt = (w, node) => {
     return JSON.stringify(w.state);
   };
   check('same seed + inputs = identical state with embercaps', run() === run());
+}
+
+// 7. By day a cap in front must not stall E: the node behind it gathers
+{
+  const w = createWorld(7, createRandom(7));
+  const cap = w.state.nodes.find((n) => n.kind === 'embercap');
+  w.state.nodes = w.state.nodes.filter((n) => n === cap);
+  const tree = { kind: 'tree', x: cap.x + 40, y: cap.y, amount: 4, max: 4, radius: 26, regrow: 0, sway: 0 };
+  w.state.nodes.push(tree);
+  const p = w.state.player;
+  p.x = cap.x - 20; p.y = cap.y;
+  for (let i = 0; i < 100; i++) w.step(STEP, { ...idle, gather: true }, false);
+  check('tree behind a day-blocked cap still gathers', w.state.inv.wood > 0 && tree.amount < 4, `wood=${w.state.inv.wood} tree=${tree.amount}`);
+  check('cap untouched by day', cap.amount === 1);
+  check('day hint still shown once', w.state.messages.filter((m) => m.text.includes('after dark')).length === 1);
 }
 
 console.log(fail === 0 ? 'ALL PASS' : `${fail} FAILURES`);
